@@ -74,6 +74,12 @@ static DBIDriver* DBID_SYBASE;
 // capabilities of this driver
 int DBI_SYBASE_CAPS =
    DBI_CAP_TRANSACTION_MANAGEMENT
+#ifdef QORE_HAVE_DBI_DESTINATION_OPTIONS
+   // the driver declares the options that choose the connection target: none of its options does, so the setters of
+   // its options are not counted as code that chose the connection in the sandbox checks of the Qore library
+   // (qore#8346)
+   | DBI_CAP_DESTINATION_OPTIONS
+#endif
    | DBI_CAP_CHARSET_SUPPORT
    | DBI_CAP_LOB_SUPPORT
    | DBI_CAP_STORED_PROCEDURES
@@ -377,28 +383,38 @@ static void sybase_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink)
 
     methods.add(QDBI_METHOD_OPT_SET, sybase_opt_set);
     methods.add(QDBI_METHOD_OPT_GET, sybase_opt_get);
-    methods.registerOption(SYBASE_OPT_LOGIN_TIMEOUT, "login timeout in seconds; defaults to 60; 0 disables "
+    // the options choose nothing (no connection target, no credential): with a Qore library that has destination
+    // options, they are registered with option flags (without QDBI_OPT_DESTINATION and QDBI_OPT_SENSITIVE), as the
+    // driver declares DBI_CAP_DESTINATION_OPTIONS (qore#8346)
+    auto register_plain_option = [&methods](const char* name, const char* desc, const QoreTypeInfo* type = nullptr) {
+#ifdef QORE_HAVE_DBI_DESTINATION_OPTIONS
+        methods.registerOption(name, desc, type, 0);
+#else
+        methods.registerOption(name, desc, type);
+#endif
+    };
+    register_plain_option(SYBASE_OPT_LOGIN_TIMEOUT, "login timeout in seconds; defaults to 60; 0 disables "
         "the timeout; takes effect on the next connection", bigIntTypeInfo);
 
-    methods.registerOption(DBI_OPT_NUMBER_OPT, "when set, numeric/decimal values are returned as integers if "
+    register_plain_option(DBI_OPT_NUMBER_OPT, "when set, numeric/decimal values are returned as integers if "
         "possible, otherwise as arbitrary-precision number values; the argument is ignored; setting this option "
         "turns it on and turns off 'string-numbers' and 'numeric-numbers'");
-    methods.registerOption(DBI_OPT_NUMBER_STRING, "when set, numeric/decimal values are returned as strings for "
+    register_plain_option(DBI_OPT_NUMBER_STRING, "when set, numeric/decimal values are returned as strings for "
         "backwards-compatibility; the argument is ignored; setting this option turns it on and turns off "
         "'optimal-numbers' and 'numeric-numbers'");
-    methods.registerOption(DBI_OPT_NUMBER_NUMERIC, "when set, numeric/decimal values are returned as "
+    register_plain_option(DBI_OPT_NUMBER_NUMERIC, "when set, numeric/decimal values are returned as "
         "arbitrary-precision number values; the argument is ignored; setting this option turns it on and turns off "
         "'string-numbers' and 'optimal-numbers'");
-    methods.registerOption(DBI_OPT_TIMEZONE, "set the server-side timezone, the value must be a string in the format "
+    register_plain_option(DBI_OPT_TIMEZONE, "set the server-side timezone, the value must be a string in the format "
         "accepted by Timezone::constructor() on the client (ie either a region name or a UTC offset like "
         "\"+01:00\"); if not set the server's time zone will be assumed to be the same as the client's",
         stringTypeInfo);
-    methods.registerOption(SYBASE_OPT_OPTIMIZED_DATE_BINDS, "when set, date/time values are bound with full "
+    register_plain_option(SYBASE_OPT_OPTIMIZED_DATE_BINDS, "when set, date/time values are bound with full "
         "resolution including microseconds, however this will cause any operations with date/time values with "
         "microseconds bound for DATETIME columns to fail, if this is not set, then date/time values are bound with "
         "an approach that works for all columns but gives a maximum of 1/300 second resolution");
 #ifndef SYBASE
-    methods.registerOption(SYBASE_OPT_TDS_VERSION, "sets the TDS protocol version used for the connection; this "
+    register_plain_option(SYBASE_OPT_TDS_VERSION, "sets the TDS protocol version used for the connection; this "
         "allows ad-hoc connections to be made without requiring a freetds.conf entry for the server; the value "
         "must be a string: one of \"auto\", \"4.0\", \"4.2\", \"4.6\", \"4.9.5\", \"5.0\", \"7.0\", \"7.1\", "
         "\"7.2\", \"7.3\", or \"7.4\"; use \"5.0\" for Sybase ASE or \"7.x\" for MS SQL Server; if not set, the "
