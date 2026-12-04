@@ -104,6 +104,10 @@ sub runStatement(Queue q, string connstr, string lock_sql, string sql) {
         sm.setFilesystemDefaultPolicy(True);
         Queue resultQueue();
         Program p(PO_NO_CHILD_PO_RESTRICTIONS);
+%ifdef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
+        # allow raw datasources (qore#8320, qore#8455): the sandboxed code creates the datasource that it cancels
+        sm.setRawDatasourcePolicy(True);
+%endif
         p.setSandboxManager(sm);
         p.loadModule("freetds");
         p.parse(SandboxSource, "sybase_cancel_sandbox");
