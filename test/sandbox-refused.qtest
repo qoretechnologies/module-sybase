@@ -31,6 +31,7 @@ class SybaseSandboxRefusedTest inherits QUnit::Test {
     constructor() : QUnit::Test("SybaseSandboxRefusedTest", "1.0", \ARGV) {
         addTestCase("a restricting sandbox refuses the driver before connecting", \testRefused());
         addTestCase("an allow-all sandbox does not", \testAllowAll());
+        addTestCase("a sandbox refuses raw datasources by default", \rawDefault());
         set_return_value(main());
     }
 
@@ -67,6 +68,11 @@ string sub open(int port) {
         return ex.err;
     }
 }", "sybase-sandbox-refused");
+%ifdef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
+        # allow raw datasources (qore#8320, qore#8455): the sandboxed code chooses the connection target, so that the
+        # driver's refusal is reached
+        sm.setRawDatasourcePolicy(True);
+%endif
         p.setSandboxManager(sm);
         return p.callFunction("open", port);
     }
@@ -104,5 +110,42 @@ string sub open(int port) {
         }
         # the fixture is no TDS server: the login fails
         assertEq("TDS-CTLIB-CONNECT-ERROR", done.get(FixtureTimeout));
+    }
+
+    #! a sandbox that does not allow raw datasources refuses the open of a datasource that its code created, before
+    #! the driver connects (qore#8320, qore#8455)
+    rawDefault() {
+%ifndef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
+        testSkip("this Qore has no raw datasource policy");
+%endif
+        Socket server();
+        server.bind("127.0.0.1:0", True);
+        server.listen();
+        on_exit server.close();
+        # every destination is allowed: only the raw datasource policy refuses the open
+        SandboxManager sm();
+        sm.setNetworkDefaultPolicy(True);
+        sm.setFilesystemDefaultPolicy(True);
+        Program p(PO_NO_CHILD_PO_RESTRICTIONS);
+        p.loadModule("freetds");
+        p.setSandboxManager(sm);
+        p.parse("%modern
+hash<auto> sub open(hash<auto> cfg) {
+    hash<auto> rv;
+    Datasource ds(cfg);
+    rv.created = True;
+    try {
+        ds.open();
+        rv.err = \"NONE\";
+    } catch (hash<ExceptionInfo> ex) {
+        rv.err = ex.err;
+    }
+    return rv;
+}", "raw-default");
+        hash<auto> rv = p.callFunction("open", {"type": "freetds", "host": "127.0.0.1", "port": server.getSocketInfo().port, "db": "nothing", "user": "nobody", "pass": "nothing", "options": {"login-timeout": 5, "tds-version": "7.4"}});
+        assertTrue(rv.created, "the datasource is created");
+        assertEq("DATASOURCE-ACCESS-DENIED", rv.err, "the open is refused");
+        # a pending connection makes a listening socket readable
+        assertFalse(server.isDataAvailable(0), "the driver did not connect");
     }
 }
