@@ -89,6 +89,12 @@ Sybase Client-Library/15.0/P-EBF13571 ESD #4/DRV.15.0.1/Linux x86_64/Linux 2.4.2
     would be contacted before any check.  A sandbox that allows every destination and every path (one attached only
     for interrupts or resource limits) does not restrict the drivers.
 
+    The connection is checked against the policy of the code that chose it.  In a %Qore version with DBI destination
+    options (\c QORE_HAVE_DBI_DESTINATION_OPTIONS), the drivers declare that none of their options chooses the
+    connection target (\c DBI_CAP_DESTINATION_OPTIONS): code that only sets an option of a datasource that other code
+    configured has not chosen the connection, so the drivers are not refused for its sandbox.  With an older %Qore
+    version, the setter of any option counts as code that chose the connection.
+
     @section sybasetrans Transaction Management
 
     Transaction management is supported by enabling chained transaction mode on each connection. In autocommit mode in the @ref Qore::SQL::Datasource class, Qore executes a commit after every request to the server.
