@@ -1,0 +1,133 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+# SPDX-License-Identifier: MIT
+# test-platform: macos - sandbox policy check on FreeTDS/Sybase driver internal reconnects (qore#8669)
+
+%modern
+%no-child-restrictions
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%requires QUnit
+%requires freetds
+%exec-class FreetdsReconnectSandboxTest
+
+#! Verifies that FreeTDS/Sybase internal reconnects call qore_dbi_check_reconnect() (qore#8669)
+/** Needs QORE_DB_CONNSTR_FREETDS pointing to a server where KILL <spid> is permitted; skips cleanly otherwise.
+*/
+class FreetdsReconnectSandboxTest inherits QUnit::Test {
+    private {
+        *string connstr;
+    }
+
+    constructor() : QUnit::Test("FreetdsReconnectSandboxTest", "1.0", \ARGV) {
+        connstr = ENV.QORE_DB_CONNSTR_FREETDS;
+        if (!connstr) {
+            addTestCase("No FreeTDS database configured", \testNoDatabase());
+        } else {
+            addTestCase("allowed reconnect succeeds after server KILL (qore#8669)", \testAllowed());
+            addTestCase("reconnect refused when network policy denies destination (qore#8669)", \testNetworkDenied());
+            addTestCase("reconnect refused when raw datasource policy is revoked (qore#8669)",
+                \testRawPolicyRevoked());
+            addTestCase("reconnect refused on connection opened unchecked then restricted (qore#8669)",
+                \testUncheckedAtOpen());
+            addTestCase("pooled connection reconnect refused when policy denies destination (qore#8669)", \testPool());
+        }
+        set_return_value(main());
+    }
+
+    private testNoDatabase() {
+        testSkip("QORE_DB_CONNSTR_FREETDS not set; skipping FreeTDS reconnect sandbox test");
+    }
+
+    private static SandboxManager allowing() {
+        SandboxManager sm();
+        sm.setRawDatasourcePolicy(True);
+        sm.setNetworkDefaultPolicy(True);
+        sm.setFilesystemDefaultPolicy(True);
+        return sm;
+    }
+
+    private static SandboxManager restricting() {
+        SandboxManager sm = allowing();
+        sm.addNetworkDeniedIPRange("203.0.113.0/24");
+        return sm;
+    }
+
+    private Datasource openSandboxed(SandboxManager sm) {
+        Program p(PO_NEW_STYLE);
+        p.setSandboxManager(sm);
+        p.parse("Datasource sub open_ds(string c) { Datasource ds(c); ds.open(); return ds; }", "sandboxed");
+        return p.callFunction("open_ds", connstr);
+    }
+
+    private DatasourcePool openSandboxedPool(SandboxManager sm) {
+        Program p(PO_NEW_STYLE);
+        p.setSandboxManager(sm);
+        p.parse("DatasourcePool sub open_dsp(string c) { return new DatasourcePool(c); }", "sandboxed");
+        return p.callFunction("open_dsp", connstr);
+    }
+
+    private int getSpid(AbstractDatasource ds) {
+        hash<auto> r = ds.selectRow("select @@spid as spid");
+        ds.commit();
+        return r.spid;
+    }
+
+    private killSpid(int spid) {
+        Datasource admin(connstr);
+        on_exit admin.close();
+        admin.exec(sprintf("kill %d", spid));
+        admin.commit();
+    }
+
+    private testAllowed() {
+        SandboxManager sm = restricting();
+        Datasource ds = openSandboxed(sm);
+        on_exit try { ds.close(); } catch () {}
+        int spid1 = getSpid(ds);
+        killSpid(spid1);
+        int spid2 = getSpid(ds);
+        assertTrue(spid2 > 0, "allowed reconnect established a new FreeTDS session");
+    }
+
+    private testNetworkDenied() {
+        SandboxManager sm = restricting();
+        Datasource ds = openSandboxed(sm);
+        on_exit try { ds.close(); } catch () {}
+        int spid1 = getSpid(ds);
+        sm.setNetworkDefaultPolicy(False);
+        killSpid(spid1);
+        assertThrows("NETWORK-ACCESS-DENIED", sub () { ds.selectRow("select 1 as x"); });
+        assertThrows("NETWORK-ACCESS-DENIED", \ds.open());
+    }
+
+    private testRawPolicyRevoked() {
+        SandboxManager sm = restricting();
+        Datasource ds = openSandboxed(sm);
+        on_exit try { ds.close(); } catch () {}
+        int spid1 = getSpid(ds);
+        sm.setRawDatasourcePolicy(False);
+        killSpid(spid1);
+        assertThrows("DATASOURCE-ACCESS-DENIED", sub () { ds.selectRow("select 1 as x"); });
+        assertThrows("DATASOURCE-ACCESS-DENIED", \ds.open());
+    }
+
+    private testUncheckedAtOpen() {
+        SandboxManager sm = allowing();
+        Datasource ds = openSandboxed(sm);
+        on_exit try { ds.close(); } catch () {}
+        int spid1 = getSpid(ds);
+        sm.addNetworkDeniedIPRange("203.0.113.0/24");
+        killSpid(spid1);
+        assertThrows("NETWORK-ACCESS-DENIED", sub () { ds.selectRow("select 1 as x"); });
+    }
+
+    private testPool() {
+        SandboxManager sm = restricting();
+        DatasourcePool dsp = openSandboxedPool(sm);
+        int spid1 = getSpid(dsp);
+        sm.setNetworkDefaultPolicy(False);
+        killSpid(spid1);
+        assertThrows("NETWORK-ACCESS-DENIED", sub () { dsp.selectRow("select 1 as x"); });
+    }
+}

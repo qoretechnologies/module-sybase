@@ -234,8 +234,14 @@ command* connection::setupCommand(const QoreString* cmd_text, const QoreListNode
             cmd->send(xsink);
         } catch (const ss::Error& e) {
             // if the connection is down and we can reconnect transparently, then we do so
-            if (!ping() && !closeAndReconnect(xsink, *cmd.get(), true))
-                continue;
+            if (!ping()) {
+                if (!closeAndReconnect(xsink, *cmd.get(), true)) {
+                    continue;
+                }
+                if (*xsink) {
+                    return nullptr;
+                }
+            }
             throw;
         }
         return cmd.release();
@@ -298,6 +304,22 @@ int connection::closeAndReconnect(ExceptionSink* xsink, command& cmd, bool try_r
     // otherwise try to reconnect
     ct_con_drop(m_connection);
     m_connection = nullptr;
+
+#ifdef QORE_HAS_DBI_CHECK_RECONNECT
+    // the reconnect is decided with the sandbox policies in force now, as an open of the connection would be
+    // (qore#8669); a refused reconnect makes no connection, and the next use of the datasource reopens it
+    // through Datasource::open(), which checks it again; use a clean ExceptionSink in case xsink already holds
+    // a lost-transaction error
+    {
+        ExceptionSink check_xsink;
+        if (qore_dbi_check_reconnect(ds, &check_xsink)) {
+            xsink->assimilate(check_xsink);
+            // note: closes the connection and deletes this object; no member may be used after it
+            ds->connectionAborted();
+            return -1;
+        }
+    }
+#endif
 
     int port = ds->getPort();
 
