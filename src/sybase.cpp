@@ -196,8 +196,9 @@ static int sybase_close(Datasource *ds) {
 
 static QoreValue sybase_select(Datasource *ds, const QoreString *qstr, const QoreListNode *args,
         ExceptionSink *xsink) {
-    BEGIN_CALLBACK;
     connection* conn = (connection*)ds->getPrivateData();
+    connection::CallGuard guard(conn);
+    BEGIN_CALLBACK;
     return conn->select(qstr, args, xsink);
     END_CALLBACK(0);
 }
@@ -205,8 +206,9 @@ static QoreValue sybase_select(Datasource *ds, const QoreString *qstr, const Qor
 #ifdef QDBI_METHOD_SELECT_TYPED
 static QoreValue sybase_select_typed(Datasource *ds, const QoreString *qstr, const QoreListNode *args,
         ExceptionSink *xsink) {
-    BEGIN_CALLBACK;
     connection* conn = static_cast<connection*>(ds->getPrivateData());
+    connection::CallGuard guard(conn);
+    BEGIN_CALLBACK;
     return conn->selectTyped(qstr, args, xsink);
     END_CALLBACK(0);
 }
@@ -215,8 +217,9 @@ static QoreValue sybase_select_typed(Datasource *ds, const QoreString *qstr, con
 #ifdef HAVE_QORE_COLUMNAR_RESULT
 static QoreColumnarResult* sybase_select_columnar(Datasource *ds, const QoreString *qstr, const QoreListNode *args,
         ExceptionSink *xsink) {
-    BEGIN_CALLBACK;
     connection* conn = (connection*)ds->getPrivateData();
+    connection::CallGuard guard(conn);
+    BEGIN_CALLBACK;
     return conn->selectColumnar(qstr, args, xsink);
     END_CALLBACK(0);
 }
@@ -224,8 +227,9 @@ static QoreColumnarResult* sybase_select_columnar(Datasource *ds, const QoreStri
 
 static QoreHashNode* sybase_select_row(Datasource *ds, const QoreString *qstr, const QoreListNode *args,
         ExceptionSink *xsink) {
-    BEGIN_CALLBACK;
     connection *conn = (connection*)ds->getPrivateData();
+    connection::CallGuard guard(conn);
+    BEGIN_CALLBACK;
     ValueHolder holder(conn->exec_row(qstr, args, xsink), xsink);
     qore_type_t nt = holder->getType();
     if (nt != NT_HASH && nt != NT_NOTHING) {
@@ -240,8 +244,9 @@ static QoreHashNode* sybase_select_row(Datasource *ds, const QoreString *qstr, c
 
 static QoreValue sybase_select_rows(Datasource *ds, const QoreString *qstr, const QoreListNode *args,
         ExceptionSink *xsink) {
-    BEGIN_CALLBACK;
     connection *conn = (connection*)ds->getPrivateData();
+    connection::CallGuard guard(conn);
+    BEGIN_CALLBACK;
     QoreValue rv = conn->exec_rows(qstr, args, xsink);
     if (rv.getType() == NT_HASH) {
         QoreListNode* l = new QoreListNode(autoTypeInfo);
@@ -255,8 +260,9 @@ static QoreValue sybase_select_rows(Datasource *ds, const QoreString *qstr, cons
 
 static QoreValue sybase_exec(Datasource *ds, const QoreString *qstr, const QoreListNode *args,
         ExceptionSink *xsink) {
-    BEGIN_CALLBACK;
     connection *conn = (connection*)ds->getPrivateData();
+    connection::CallGuard guard(conn);
+    BEGIN_CALLBACK;
     QoreValue rv = conn->exec(qstr, args, xsink);
     if (!rv) {
         rv = 0;
@@ -266,8 +272,9 @@ static QoreValue sybase_exec(Datasource *ds, const QoreString *qstr, const QoreL
 }
 
 static QoreValue sybase_execRaw(Datasource *ds, const QoreString *qstr, ExceptionSink *xsink) {
-    BEGIN_CALLBACK;
     connection *conn = (connection*)ds->getPrivateData();
+    connection::CallGuard guard(conn);
+    BEGIN_CALLBACK;
     QoreValue rv = conn->execRaw(qstr, xsink);
     if (!rv) {
         rv = 0;
@@ -277,15 +284,17 @@ static QoreValue sybase_execRaw(Datasource *ds, const QoreString *qstr, Exceptio
 }
 
 static int sybase_commit(Datasource *ds, ExceptionSink *xsink) {
-    BEGIN_CALLBACK;
     connection* conn = (connection*)ds->getPrivateData();
+    connection::CallGuard guard(conn);
+    BEGIN_CALLBACK;
     return conn->commit(xsink);
     END_CALLBACK(0);
 }
 
 static int sybase_rollback(Datasource *ds, ExceptionSink *xsink) {
-    BEGIN_CALLBACK;
     connection* conn = (connection*)ds->getPrivateData();
+    connection::CallGuard guard(conn);
+    BEGIN_CALLBACK;
     return conn->rollback(xsink);
     END_CALLBACK(0);
 }
@@ -293,22 +302,25 @@ static int sybase_rollback(Datasource *ds, ExceptionSink *xsink) {
 #if defined(FREETDS) && defined(HAVE_QORE_BULK_LOAD) && defined(HAVE_FREETDS_BULK)
 static int sybase_bulk_load_begin(Datasource* ds, const QoreString* table, const QoreListNode* columns,
         const QoreHashNode* options, ExceptionSink* xsink) {
-    BEGIN_CALLBACK;
     connection* conn = static_cast<connection*>(ds->getPrivateData());
+    connection::CallGuard guard(conn);
+    BEGIN_CALLBACK;
     return conn->bulkLoadBegin(table, columns, options, xsink);
     END_CALLBACK(-1);
 }
 
 static int sybase_bulk_load_rows(Datasource* ds, const QoreHashNode* rows, ExceptionSink* xsink) {
-    BEGIN_CALLBACK;
     connection* conn = static_cast<connection*>(ds->getPrivateData());
+    connection::CallGuard guard(conn);
+    BEGIN_CALLBACK;
     return conn->bulkLoadRows(rows, xsink);
     END_CALLBACK(-1);
 }
 
 static int sybase_bulk_load_end(Datasource* ds, bool success, ExceptionSink* xsink) {
-    BEGIN_CALLBACK;
     connection* conn = static_cast<connection*>(ds->getPrivateData());
+    connection::CallGuard guard(conn);
+    BEGIN_CALLBACK;
     return conn->bulkLoadEnd(success, xsink);
     END_CALLBACK(-1);
 }
@@ -325,8 +337,9 @@ static QoreValue sybase_get_client_version(const Datasource *ds, ExceptionSink *
 }
 
 static QoreValue sybase_get_server_version(Datasource *ds, ExceptionSink *xsink) {
-    BEGIN_CALLBACK;
     connection* conn = (connection*)ds->getPrivateData();
+    connection::CallGuard guard(conn);
+    BEGIN_CALLBACK;
     return conn->get_server_version(xsink);
     END_CALLBACK(0);
 }

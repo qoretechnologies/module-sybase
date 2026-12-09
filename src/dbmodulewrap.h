@@ -97,6 +97,8 @@ public:
 
     template<typename Res, typename Method>
     static Res run(Method m, SQLStatement *stmt, ExceptionSink *xsink) {
+        StatementHelper sh(stmt);
+        typename Module::Connection::CallGuard guard(sh.conn());
         try {
             if (xsink->isException()) return 0;
             return (module(stmt)->*m)(stmt, xsink);
@@ -108,6 +110,8 @@ public:
 
     template<typename Res, typename P1, typename Method>
     static Res run(Method m, SQLStatement *stmt, P1 p1, ExceptionSink *xsink) {
+        StatementHelper sh(stmt);
+        typename Module::Connection::CallGuard guard(sh.conn());
         try {
             if (xsink->isException()) return 0;
             return (module(stmt)->*m)(stmt, p1, xsink);
@@ -213,9 +217,10 @@ public:
     }
 
     static int exec(SQLStatement* stmt, ExceptionSink* xsink) {
+        StatementHelper sh(stmt);
+        typename Module::Connection::CallGuard guard(sh.conn());
         try {
             ModuleWrap *mv = module_wrap(stmt);
-            StatementHelper sh(stmt);
             typename Module::Connection *conn = sh.conn();
             const QoreListNode *args = mv->get_params();
             const QoreString *query = mv->query.get();

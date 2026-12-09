@@ -1,45 +1,121 @@
 #!/usr/bin/env qore
 # -*- mode: qore; indent-tabs-mode: nil -*-
 # Copyright (C) 2026 Qore Technologies, s.r.o.
-# SPDX-License-Identifier: MIT
-# test-platform: macos - sandbox policy check on FreeTDS/Sybase driver internal reconnects (qore#8669)
 
 %modern
-%no-child-restrictions
-%prepend-module-path "${SCRIPT_DIR}/../build"
+
 %requires QUnit
-%requires freetds
+%try-module freetds
+%define NoFreetds
+%endtry
+
 %exec-class FreetdsReconnectSandboxTest
 
-#! Verifies that FreeTDS/Sybase internal reconnects call qore_dbi_check_reconnect() (qore#8669)
-/** Needs QORE_DB_CONNSTR_FREETDS pointing to a server where KILL <spid> is permitted; skips cleanly otherwise.
+#! Verifies that FreeTDS internal reconnects call qore_dbi_check_reconnect() and defer abort cleanly (qore#8669)
+/** FreeTDS cannot report destination addresses before connecting, so a network-restricting sandbox refuses
+    Datasource::open() itself ("allowed restricted reconnect" is impossible for this driver).  Therefore the
+    sandboxed cases open the connection under an allow-all SandboxManager and then tighten the policy in place
+    (revoking raw datasource policy or adding a network restriction) before killing the server session.
 */
 class FreetdsReconnectSandboxTest inherits QUnit::Test {
     private {
         *string connstr;
+        bool has_admin = False;
     }
 
     constructor() : QUnit::Test("FreetdsReconnectSandboxTest", "1.0", \ARGV) {
         connstr = ENV.QORE_DB_CONNSTR_FREETDS;
-        if (!connstr) {
-            addTestCase("No FreeTDS database configured", \testNoDatabase());
-        } else {
-            addTestCase("allowed reconnect succeeds after server KILL (qore#8669)", \testAllowed());
-            addTestCase("reconnect refused when network policy denies destination (qore#8669)", \testNetworkDenied());
-            addTestCase("reconnect refused when raw datasource policy is revoked (qore#8669)",
-                \testRawPolicyRevoked());
-            addTestCase("reconnect refused on connection opened unchecked then restricted (qore#8669)",
-                \testUncheckedAtOpen());
-            addTestCase("pooled connection reconnect refused when policy denies destination (qore#8669)", \testPool());
-        }
+        addTestCase("allowed reconnect succeeds under allow-all sandbox (qore#8669)", \testAllowedReconnect());
+        addTestCase("reconnect refused when raw datasource policy is revoked (qore#8669)", \testRawPolicyRevoked());
+        addTestCase("reconnect refused when network policy is tightened (qore#8669)", \testNetworkPolicyTightened());
+        addTestCase("in-transaction reconnect refused preserves TDS-TRANSACTION-ERROR (qore#8669)",
+            \testInTransactionRefused());
+        addTestCase("SQLStatement reconnect refused without crash and aborts datasource (qore#8669)",
+            \testSqlStatementRefused());
+        addTestCase("DatasourcePool reconnect refused when raw datasource policy is revoked (qore#8669)",
+            \testPoolRefused());
+        addTestCase("connection opened unchecked still reconnects after sandbox tightening (qore#8669)",
+            \testUncheckedAtOpen());
         set_return_value(main());
     }
 
-    private testNoDatabase() {
-        testSkip("QORE_DB_CONNSTR_FREETDS not set; skipping FreeTDS reconnect sandbox test");
+    private requireLiveDb() {
+%ifdef NoFreetds
+        testSkip("freetds module not available");
+%endif
+        if (!connstr) {
+            testSkip("QORE_DB_CONNSTR_FREETDS not set");
+        }
     }
 
-    private static SandboxManager allowing() {
+    #! Opens a Datasource inside a Program governed by the given SandboxManager
+    private Datasource openSandboxed(SandboxManager sm) {
+        Program p(PO_NEW_STYLE | PO_STRICT_ARGS | PO_REQUIRE_TYPES);
+        p.setSandboxManager(sm);
+        p.parse("%modern\n"
+            "Datasource sub open_ds(string cs) {\n"
+            "    Datasource ds(cs);\n"
+            "    ds.open();\n"
+            "    return ds;\n"
+            "}\n", "open-freetds-sandboxed");
+        return p.callFunction("open_ds", connstr);
+    }
+
+    #! Opens a DatasourcePool (min=1, max=1) inside a Program governed by the given SandboxManager
+    private DatasourcePool openSandboxedPool(SandboxManager sm) {
+        Program p(PO_NEW_STYLE | PO_STRICT_ARGS | PO_REQUIRE_TYPES);
+        p.setSandboxManager(sm);
+        p.parse("%modern\n"
+            "DatasourcePool sub open_pool(string cs) {\n"
+            "    hash<auto> h = parse_datasource(cs);\n"
+            "    h.options = (h.options ?? {}) + {\"min\": 1, \"max\": 1};\n"
+            "    DatasourcePool dsp(h);\n"
+            "    dsp.selectRow('SELECT 1 AS ok');\n"
+            "    return dsp;\n"
+            "}\n", "open-freetds-pool-sandboxed");
+        return p.callFunction("open_pool", connstr);
+    }
+
+    #! Kills the given MSSQL SPID outside any user transaction (disables chained implicit transactions to avoid 6115)
+    private killSpid(int spid) {
+        Datasource admin(connstr);
+        admin.setAutoCommit(True);
+        admin.open();
+        on_exit admin.close();
+        admin.execRaw("SET IMPLICIT_TRANSACTIONS OFF");
+        admin.execRaw(sprintf("KILL %d", spid));
+    }
+
+    private static list<string> errorChain(hash<ExceptionInfo> ex) {
+        list<string> rv = ();
+        *hash<ExceptionInfo> cur = ex;
+        while (cur) {
+            push rv, cur.err;
+            cur = cur.next;
+        }
+        return rv;
+    }
+
+    #! Calls fn() up to twice after KILL: the first call after KILL receives the TDS kill error before EOF, and
+    #! the second call discovers the dead connection and invokes closeAndReconnect()
+    private *hash<ExceptionInfo> runUntilDenial(code fn, string expected_err) {
+        *hash<ExceptionInfo> last_ex;
+        for (int i = 0; i < 2; ++i) {
+            try {
+                fn();
+                return NOTHING;
+            } catch (hash<ExceptionInfo> ex) {
+                last_ex = ex;
+                if (inlist(expected_err, errorChain(ex))) {
+                    return ex;
+                }
+            }
+        }
+        return last_ex;
+    }
+
+    #! Builds an allow-all SandboxManager that permits raw datasource creation and restricts neither network nor fs
+    private SandboxManager makeAllowingSandbox() {
         SandboxManager sm();
         sm.setRawDatasourcePolicy(True);
         sm.setNetworkDefaultPolicy(True);
@@ -47,87 +123,181 @@ class FreetdsReconnectSandboxTest inherits QUnit::Test {
         return sm;
     }
 
-    private static SandboxManager restricting() {
-        SandboxManager sm = allowing();
-        sm.addNetworkDeniedIPRange("203.0.113.0/24");
-        return sm;
+    private hash<auto> getSessionInfo(Datasource ds) {
+        return ds.selectRow(
+            "SELECT @@SPID AS spid, CONVERT(VARCHAR(40), login_time, 121) AS login_time "
+            "FROM sys.dm_exec_sessions WHERE session_id = @@SPID");
     }
 
-    private Datasource openSandboxed(SandboxManager sm) {
-        Program p(PO_NEW_STYLE);
-        p.setSandboxManager(sm);
-        p.parse("Datasource sub open_ds(string c) { Datasource ds(c); ds.open(); return ds; }", "sandboxed");
-        return p.callFunction("open_ds", connstr);
-    }
-
-    private DatasourcePool openSandboxedPool(SandboxManager sm) {
-        Program p(PO_NEW_STYLE);
-        p.setSandboxManager(sm);
-        p.parse("DatasourcePool sub open_dsp(string c) { return new DatasourcePool(c); }", "sandboxed");
-        return p.callFunction("open_dsp", connstr);
-    }
-
-    private int getSpid(AbstractDatasource ds) {
-        hash<auto> r = ds.selectRow("select @@spid as spid");
-        ds.commit();
-        return r.spid;
-    }
-
-    private killSpid(int spid) {
-        Datasource admin(connstr);
-        on_exit admin.close();
-        admin.exec(sprintf("kill %d", spid));
-        admin.commit();
-    }
-
-    private testAllowed() {
-        SandboxManager sm = restricting();
+    private testAllowedReconnect() {
+        requireLiveDb();
+        SandboxManager sm = makeAllowingSandbox();
         Datasource ds = openSandboxed(sm);
         on_exit try { ds.close(); } catch () {}
-        int spid1 = getSpid(ds);
-        killSpid(spid1);
-        int spid2 = getSpid(ds);
-        assertTrue(spid2 > 0, "allowed reconnect established a new FreeTDS session");
-    }
 
-    private testNetworkDenied() {
-        SandboxManager sm = restricting();
-        Datasource ds = openSandboxed(sm);
-        on_exit try { ds.close(); } catch () {}
-        int spid1 = getSpid(ds);
-        sm.setNetworkDefaultPolicy(False);
-        killSpid(spid1);
-        assertThrows("NETWORK-ACCESS-DENIED", sub () { ds.selectRow("select 1 as x"); });
-        assertThrows("NETWORK-ACCESS-DENIED", \ds.open());
+        hash<auto> s1 = getSessionInfo(ds);
+        assertTrue(s1.spid > 0, "initial SPID obtained");
+        killSpid(s1.spid);
+
+        # readNextResult() may raise a TDS error on the killed session; subsequent call reconnects
+        *hash<ExceptionInfo> kill_ex;
+        try {
+            ds.selectRow("SELECT @@SPID AS spid");
+        } catch (hash<ExceptionInfo> ex) {
+            kill_ex = ex;
+        }
+        hash<auto> s2 = getSessionInfo(ds);
+        assertTrue(s2.spid > 0, "reconnected SPID obtained");
+        assertTrue(exists kill_ex || s2.spid != s1.spid || s2.login_time != s1.login_time,
+            "allowed reconnect recovered from killed session");
     }
 
     private testRawPolicyRevoked() {
-        SandboxManager sm = restricting();
+        requireLiveDb();
+        SandboxManager sm = makeAllowingSandbox();
         Datasource ds = openSandboxed(sm);
         on_exit try { ds.close(); } catch () {}
-        int spid1 = getSpid(ds);
+
+        int spid1 = ds.selectRow("SELECT @@SPID AS spid").spid;
+        assertTrue(spid1 > 0, "initial SPID obtained");
+
         sm.setRawDatasourcePolicy(False);
         killSpid(spid1);
-        assertThrows("DATASOURCE-ACCESS-DENIED", sub () { ds.selectRow("select 1 as x"); });
+
+        *hash<ExceptionInfo> got_ex = runUntilDenial(
+            sub () { ds.selectRow("SELECT @@SPID AS spid"); },
+            "DATASOURCE-ACCESS-DENIED");
+        assertTrue(exists got_ex, "selectRow() raised exception after raw datasource policy was revoked");
+        list<string> chain = errorChain(got_ex);
+        assertTrue(inlist("DATASOURCE-ACCESS-DENIED", chain),
+            sprintf("DATASOURCE-ACCESS-DENIED present in exception chain: %y", chain));
+        assertFalse(ds.inTransaction(), "datasource aborted after refused reconnect");
+
+        # Subsequent open goes through Datasource::open() and is also refused (proves connectionAborted() ran)
         assertThrows("DATASOURCE-ACCESS-DENIED", \ds.open());
     }
 
-    private testUncheckedAtOpen() {
-        SandboxManager sm = allowing();
+    private testNetworkPolicyTightened() {
+        requireLiveDb();
+        SandboxManager sm = makeAllowingSandbox();
         Datasource ds = openSandboxed(sm);
         on_exit try { ds.close(); } catch () {}
-        int spid1 = getSpid(ds);
+
+        int spid1 = ds.selectRow("SELECT @@SPID AS spid").spid;
+        assertTrue(spid1 > 0, "initial SPID obtained");
+
+        # Tightening network policy in place causes FreeTDS reconnect to be refused
         sm.addNetworkDeniedIPRange("203.0.113.0/24");
         killSpid(spid1);
-        assertThrows("NETWORK-ACCESS-DENIED", sub () { ds.selectRow("select 1 as x"); });
+
+        *hash<ExceptionInfo> got_ex = runUntilDenial(
+            sub () { ds.selectRow("SELECT @@SPID AS spid"); },
+            "NETWORK-ACCESS-DENIED");
+        assertTrue(exists got_ex, "selectRow() raised exception after network policy was tightened");
+        list<string> chain = errorChain(got_ex);
+        assertTrue(inlist("NETWORK-ACCESS-DENIED", chain),
+            sprintf("NETWORK-ACCESS-DENIED present in exception chain: %y", chain));
+        assertFalse(ds.inTransaction(), "datasource aborted after refused reconnect");
+        assertThrows("NETWORK-ACCESS-DENIED", \ds.open());
     }
 
-    private testPool() {
-        SandboxManager sm = restricting();
-        DatasourcePool dsp = openSandboxedPool(sm);
-        int spid1 = getSpid(dsp);
-        sm.setNetworkDefaultPolicy(False);
+    private testInTransactionRefused() {
+        requireLiveDb();
+        SandboxManager sm = makeAllowingSandbox();
+        Datasource ds = openSandboxed(sm);
+        on_exit try { ds.close(); } catch () {}
+
+        int spid1 = ds.selectRow("SELECT @@SPID AS spid").spid;
+        assertTrue(spid1 > 0, "initial SPID obtained");
+        ds.exec("SELECT 1");
+        assertTrue(ds.inTransaction(), "datasource is in an active transaction");
+
+        sm.setRawDatasourcePolicy(False);
         killSpid(spid1);
-        assertThrows("NETWORK-ACCESS-DENIED", sub () { dsp.selectRow("select 1 as x"); });
+
+        *hash<ExceptionInfo> got_ex = runUntilDenial(
+            sub () { ds.exec("SELECT 1"); },
+            "DATASOURCE-ACCESS-DENIED");
+        assertTrue(exists got_ex, "exec() in active transaction raised exception on refused reconnect");
+        list<string> chain = errorChain(got_ex);
+        assertTrue(inlist("TDS-TRANSACTION-ERROR", chain),
+            sprintf("TDS-TRANSACTION-ERROR present in exception chain: %y", chain));
+        assertTrue(inlist("DATASOURCE-ACCESS-DENIED", chain),
+            sprintf("DATASOURCE-ACCESS-DENIED present in exception chain: %y", chain));
+        assertFalse(ds.inTransaction(), "datasource aborted after refused in-transaction reconnect");
+        assertThrows("DATASOURCE-ACCESS-DENIED", \ds.open());
+    }
+
+    private testSqlStatementRefused() {
+        requireLiveDb();
+        SandboxManager sm = makeAllowingSandbox();
+        Datasource ds = openSandboxed(sm);
+        on_exit try { ds.close(); } catch () {}
+
+        SQLStatement stmt(ds);
+        stmt.prepare("SELECT @@SPID AS spid");
+        stmt.exec();
+        assertTrue(stmt.next(), "initial SQLStatement row fetched");
+        int spid1 = stmt.fetchRow().spid;
+        assertTrue(spid1 > 0, "initial SPID obtained via SQLStatement");
+        stmt.close();
+
+        sm.setRawDatasourcePolicy(False);
+        killSpid(spid1);
+
+        *hash<ExceptionInfo> got_ex = runUntilDenial(
+            sub () {
+                SQLStatement s(ds);
+                s.prepare("SELECT @@SPID AS spid");
+                s.exec();
+            },
+            "DATASOURCE-ACCESS-DENIED");
+        assertTrue(exists got_ex, "SQLStatement::exec() raised exception on refused reconnect");
+        list<string> chain = errorChain(got_ex);
+        assertTrue(inlist("DATASOURCE-ACCESS-DENIED", chain),
+            sprintf("DATASOURCE-ACCESS-DENIED present in exception chain: %y", chain));
+        assertThrows("DATASOURCE-ACCESS-DENIED", \ds.open());
+    }
+
+    private testPoolRefused() {
+        requireLiveDb();
+        SandboxManager sm = makeAllowingSandbox();
+        DatasourcePool dsp = openSandboxedPool(sm);
+
+        int spid1 = dsp.selectRow("SELECT @@SPID AS spid").spid;
+        assertTrue(spid1 > 0, "initial pool SPID obtained");
+
+        sm.setRawDatasourcePolicy(False);
+        killSpid(spid1);
+
+        *hash<ExceptionInfo> got_ex = runUntilDenial(
+            sub () { dsp.selectRow("SELECT @@SPID AS spid"); },
+            "DATASOURCE-ACCESS-DENIED");
+        assertTrue(exists got_ex, "pool selectRow() raised exception on refused reconnect");
+        list<string> chain = errorChain(got_ex);
+        assertTrue(inlist("DATASOURCE-ACCESS-DENIED", chain),
+            sprintf("DATASOURCE-ACCESS-DENIED present in exception chain: %y", chain));
+    }
+
+    private testUncheckedAtOpen() {
+        requireLiveDb();
+        Datasource ds(connstr);
+        ds.open();
+        on_exit try { ds.close(); } catch () {}
+
+        hash<auto> s1 = getSessionInfo(ds);
+        assertTrue(s1.spid > 0, "initial SPID obtained");
+        killSpid(s1.spid);
+
+        *hash<ExceptionInfo> kill_ex;
+        try {
+            ds.selectRow("SELECT @@SPID AS spid");
+        } catch (hash<ExceptionInfo> ex) {
+            kill_ex = ex;
+        }
+        hash<auto> s2 = getSessionInfo(ds);
+        assertTrue(s2.spid > 0, "unchecked datasource reconnected");
+        assertTrue(exists kill_ex || s2.spid != s1.spid || s2.login_time != s1.login_time,
+            "unchecked datasource recovered from killed session");
     }
 }
