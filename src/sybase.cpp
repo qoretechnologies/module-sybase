@@ -264,11 +264,11 @@ static QoreValue sybase_exec(Datasource *ds, const QoreString *qstr, const QoreL
     connection::CallGuard guard(conn);
     BEGIN_CALLBACK;
     QoreValue rv = conn->exec(qstr, args, xsink);
-    if (!rv) {
+    if (!rv && !*xsink) {
         rv = 0;
     }
     return rv;
-    END_CALLBACK(0);
+    END_CALLBACK(QoreValue());
 }
 
 static QoreValue sybase_execRaw(Datasource *ds, const QoreString *qstr, ExceptionSink *xsink) {
@@ -276,11 +276,11 @@ static QoreValue sybase_execRaw(Datasource *ds, const QoreString *qstr, Exceptio
     connection::CallGuard guard(conn);
     BEGIN_CALLBACK;
     QoreValue rv = conn->execRaw(qstr, xsink);
-    if (!rv) {
+    if (!rv && !*xsink) {
         rv = 0;
     }
     return rv;
-    END_CALLBACK(0);
+    END_CALLBACK(QoreValue());
 }
 
 static int sybase_commit(Datasource *ds, ExceptionSink *xsink) {
