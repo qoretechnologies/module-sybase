@@ -15,6 +15,10 @@
       BCP loads
 
     <b>Bug Fixes</b>
+    - fixed the driver's own reconnect of a lost connection not being checked against the sandbox: in a %Qore version
+      that checks such reconnects (\c QORE_HAS_DBI_CHECK_RECONNECT), it is decided with the policies in force at that
+      time, and a refused reconnect raises the denial and aborts the connection (see @ref sybasesandbox)
+      (<a href="https://github.com/qoretechnologies/qore/issues/8669">qore#8669</a>)
     - connection values are masked in FreeTDS and Sybase driver diagnostics
     - fixed FreeTDS login timeouts retrying indefinitely through the inline diagnostic callback
     - added \c login-timeout and preserved Qore cancellation errors after native login returns

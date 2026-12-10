@@ -234,8 +234,16 @@ command* connection::setupCommand(const QoreString* cmd_text, const QoreListNode
             cmd->send(xsink);
         } catch (const ss::Error& e) {
             // if the connection is down and we can reconnect transparently, then we do so
-            if (!ping() && !closeAndReconnect(xsink, *cmd.get(), true))
-                continue;
+            if (!ping()) {
+                if (!closeAndReconnect(xsink, *cmd.get(), true)) {
+                    continue;
+                }
+#ifdef QORE_HAS_DBI_CHECK_RECONNECT
+                if (*xsink) {
+                    return nullptr;
+                }
+#endif
+            }
             throw;
         }
         return cmd.release();
@@ -299,6 +307,18 @@ int connection::closeAndReconnect(ExceptionSink* xsink, command& cmd, bool try_r
     ct_con_drop(m_connection);
     m_connection = nullptr;
 
+#ifdef QORE_HAS_DBI_CHECK_RECONNECT
+    // check internal reconnect against the datasource's sandbox policies using a clean sink (qore#8669)
+    {
+        ExceptionSink check_xsink;
+        if (qore_dbi_check_reconnect(ds, &check_xsink)) {
+            xsink->assimilate(check_xsink);
+            markAbortPending();
+            return -1;
+        }
+    }
+#endif
+
     int port = ds->getPort();
 
     printd(5, "connection::closeAndReconnect() this: %p reconnecting (trans: %d, try_reconnect: %d)\n", this,
@@ -307,8 +327,8 @@ int connection::closeAndReconnect(ExceptionSink* xsink, command& cmd, bool try_r
     // make the actual connection to the database
     if (init(ds->getUsername(), ds->getPassword() ? ds->getPassword() : "", ds->getDBName(), ds->getDBEncoding(),
         ds->getQoreEncoding(), ds->getHostName(), port, xsink)) {
-        // make sure and mark Datasource as closed
-        ds->connectionAborted();
+        // defer Datasource abort until the outermost driver call returns so callers do not use a freed connection
+        markAbortPending();
         return -1;
     }
 
@@ -932,6 +952,9 @@ int connection::init(const char* username,
 }
 
 void connection::discard_messages() {
+    if (!m_connection) {
+        return;
+    }
     CS_RETCODE ret = ct_diag(m_connection, CS_CLEAR, CS_ALLMSG_TYPE, CS_UNUSED, 0);
     assert(ret == CS_SUCCEED);
     // only checked when assertions are enabled
@@ -940,6 +963,9 @@ void connection::discard_messages() {
 
 // purges all outstanding messages using ct_diag
 int connection::purge_messages(ExceptionSink *xsink) {
+    if (!m_connection) {
+        return 0;
+    }
     int rc = 0;
     // make sure no messages have severity > 10
     int num;
