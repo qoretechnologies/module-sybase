@@ -37,6 +37,8 @@ class FreetdsReconnectSandboxTest inherits QUnit::Test {
             \testPoolRefused());
         addTestCase("connection opened unchecked still reconnects after sandbox tightening (qore#8669)",
             \testUncheckedAtOpen());
+        addTestCase("lost connection in a transaction found when sending raises TDS-TRANSACTION-ERROR (qore#8669)",
+            \testInTransactionSendLost());
         set_return_value(main());
     }
 
@@ -78,13 +80,52 @@ class FreetdsReconnectSandboxTest inherits QUnit::Test {
     }
 
     #! Kills the given MSSQL SPID outside any user transaction (disables chained implicit transactions to avoid 6115)
+    /** Waits until the server has ended the session, so that the next call on its connection finds it lost
+    */
     private killSpid(int spid) {
         Datasource admin(connstr);
         admin.setAutoCommit(True);
         admin.open();
         on_exit admin.close();
         admin.execRaw("SET IMPLICIT_TRANSACTIONS OFF");
+        string q = sprintf("SELECT CONVERT(VARCHAR(40), login_time, 121) AS lt FROM sys.dm_exec_sessions "
+            "WHERE session_id = %d", spid);
+        string lt = admin.selectRow(q).lt;
         admin.execRaw(sprintf("KILL %d", spid));
+        date end = now_us() + 30s;
+        while ((admin.selectRow(q).lt ?? "") == lt) {
+            if (now_us() > end) {
+                throw "KILL-TIMEOUT", sprintf("session %d was not ended within 30 seconds", spid);
+            }
+            usleep(50ms);
+        }
+    }
+
+    #! Asserts that the driver reconnected by itself after the session of the Datasource was killed
+    /** The first call after KILL may fail with the error of the killed session; the call after it must succeed on a
+        new server session without an exception: the driver aborts a connection only with an exception (a refused
+        reconnect or a failed login), so a driver that aborted the connection instead of reconnecting would fail the
+        second call
+    */
+    private assertDriverReconnected(Datasource ds, hash<auto> s1, string label) {
+        *hash<ExceptionInfo> kill_ex;
+        *hash<auto> s2;
+        for (int i = 0; i < 2 && !s2; ++i) {
+            try {
+                s2 = getSessionInfo(ds);
+            } catch (hash<ExceptionInfo> ex) {
+                assertEq(NOTHING, kill_ex, sprintf("%s: only the first call after KILL fails; second: %y", label,
+                    errorChain(ex)));
+                kill_ex = ex;
+                list<string> chain = errorChain(ex);
+                assertFalse(inlist("DATASOURCE-ACCESS-DENIED", chain), sprintf("%s: not refused: %y", label, chain));
+            }
+        }
+        assertTrue(exists s2, label + ": a call after KILL succeeded without an exception");
+        if (s2) {
+            assertTrue(s2.spid != s1.spid || s2.login_time != s1.login_time,
+                sprintf("%s: the driver opened a new server session: %y -> %y", label, s1, s2));
+        }
     }
 
     private static list<string> errorChain(hash<ExceptionInfo> ex) {
@@ -139,18 +180,7 @@ class FreetdsReconnectSandboxTest inherits QUnit::Test {
         hash<auto> s1 = getSessionInfo(ds);
         assertTrue(s1.spid > 0, "initial SPID obtained");
         killSpid(s1.spid);
-
-        # readNextResult() may raise a TDS error on the killed session; subsequent call reconnects
-        *hash<ExceptionInfo> kill_ex;
-        try {
-            ds.selectRow("SELECT @@SPID AS spid");
-        } catch (hash<ExceptionInfo> ex) {
-            kill_ex = ex;
-        }
-        hash<auto> s2 = getSessionInfo(ds);
-        assertTrue(s2.spid > 0, "reconnected SPID obtained");
-        assertTrue(exists kill_ex || s2.spid != s1.spid || s2.login_time != s1.login_time,
-            "allowed reconnect recovered from killed session");
+        assertDriverReconnected(ds, s1, "allowed reconnect");
     }
 
     private testRawPolicyRevoked() {
@@ -289,16 +319,28 @@ class FreetdsReconnectSandboxTest inherits QUnit::Test {
         hash<auto> s1 = getSessionInfo(ds);
         assertTrue(s1.spid > 0, "initial SPID obtained");
         killSpid(s1.spid);
+        assertDriverReconnected(ds, s1, "unchecked at open");
+    }
 
-        *hash<ExceptionInfo> kill_ex;
-        try {
-            ds.selectRow("SELECT @@SPID AS spid");
-        } catch (hash<ExceptionInfo> ex) {
-            kill_ex = ex;
-        }
+    #! A lost connection in a transaction that the next call finds when it sends its command (the call after the one
+    #! that receives the end of the killed session) raises TDS-TRANSACTION-ERROR first, and the driver reconnects
+    private testInTransactionSendLost() {
+        requireLiveDb();
+        Datasource ds(connstr);
+        ds.open();
+        on_exit try { ds.close(); } catch () {}
+
+        hash<auto> s1 = getSessionInfo(ds);
+        ds.exec("SELECT 1");
+        assertTrue(ds.inTransaction(), "datasource is in an active transaction");
+        killSpid(s1.spid);
+
+        *hash<ExceptionInfo> got_ex = runUntilDenial(sub () { ds.exec("SELECT 1"); }, "TDS-TRANSACTION-ERROR");
+        assertEq("TDS-TRANSACTION-ERROR", got_ex.err, sprintf("chain: %y", got_ex ? errorChain(got_ex) : NOTHING));
+        assertFalse(ds.inTransaction(), "the transaction is lost");
+        # the driver reconnected when it raised the error: the next call succeeds on a new server session
         hash<auto> s2 = getSessionInfo(ds);
-        assertTrue(s2.spid > 0, "unchecked datasource reconnected");
-        assertTrue(exists kill_ex || s2.spid != s1.spid || s2.login_time != s1.login_time,
-            "unchecked datasource recovered from killed session");
+        assertTrue(s2.spid != s1.spid || s2.login_time != s1.login_time,
+            sprintf("new server session: %y -> %y", s1, s2));
     }
 }

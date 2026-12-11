@@ -238,11 +238,6 @@ command* connection::setupCommand(const QoreString* cmd_text, const QoreListNode
                 if (!closeAndReconnect(xsink, *cmd.get(), true)) {
                     continue;
                 }
-#ifdef QORE_HAS_DBI_CHECK_RECONNECT
-                if (*xsink) {
-                    return nullptr;
-                }
-#endif
             }
             throw;
         }

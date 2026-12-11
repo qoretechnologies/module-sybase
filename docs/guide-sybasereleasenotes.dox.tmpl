@@ -19,6 +19,11 @@
       that checks such reconnects (\c QORE_HAS_DBI_CHECK_RECONNECT), it is decided with the policies in force at that
       time, and a refused reconnect raises the denial and aborts the connection (see @ref sybasesandbox)
       (<a href="https://github.com/qoretechnologies/qore/issues/8669">qore#8669</a>)
+    - fixed, also with a %Qore version that does not check reconnects, a lost connection that cannot be reconnected
+      being closed while the driver call was still using it (it is now closed when the call returns),
+      \c exec() and \c execRaw() returning a value with an exception, and an \c SQLStatement whose connection was
+      lost raising \c TDS-SYBASE ("Not initialized") instead of the error of the lost connection
+      (<a href="https://github.com/qoretechnologies/qore/issues/8669">qore#8669</a>)
     - connection values are masked in FreeTDS and Sybase driver diagnostics
     - fixed FreeTDS login timeouts retrying indefinitely through the inline diagnostic callback
     - added \c login-timeout and preserved Qore cancellation errors after native login returns
