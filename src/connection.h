@@ -288,6 +288,49 @@ public:
 
     DLLLOCAL Datasource* getDatasource() const { return ds; }
 
+    //! RAII guard that defers ds->connectionAborted() until the outermost driver call returns
+    class CallGuard {
+    public:
+        DLLLOCAL explicit CallGuard(connection* c) : conn(c) {
+            if (conn) {
+                conn->enterCall();
+            }
+        }
+        DLLLOCAL ~CallGuard() {
+            if (conn) {
+                conn->leaveCall();
+            }
+        }
+        CallGuard(const CallGuard&) = delete;
+        CallGuard& operator=(const CallGuard&) = delete;
+
+    private:
+        connection* conn;
+    };
+
+    DLLLOCAL void enterCall() {
+        ++call_depth;
+    }
+
+    DLLLOCAL void leaveCall() {
+        assert(call_depth > 0);
+        if (--call_depth == 0 && abort_pending) {
+            abort_pending = false;
+            Datasource* d = ds;
+            // note: closes the connection and deletes `this`; no member may be accessed after this call
+            d->connectionAborted();
+        }
+    }
+
+    DLLLOCAL void markAbortPending() {
+        if (call_depth > 0) {
+            abort_pending = true;
+        } else {
+            Datasource* d = ds;
+            d->connectionAborted();
+        }
+    }
+
     DLLLOCAL QoreStringNode *get_client_version(ExceptionSink *xsink);
     DLLLOCAL QoreValue get_server_version(ExceptionSink *xsink);
 
@@ -335,6 +378,8 @@ private:
 #endif
 
     stmt_t* stmt = nullptr;
+    int call_depth = 0;
+    bool abort_pending = false;
 
 #if defined(FREETDS) && defined(HAVE_QORE_BULK_LOAD) && defined(HAVE_FREETDS_BULK)
     std::unique_ptr<QoreSybaseBulkLoadState> bulk_load;

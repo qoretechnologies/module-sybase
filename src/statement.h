@@ -107,7 +107,9 @@ public:
     DLLLOCAL void invalidate() {
         assert(valid);
         //printd(5, "Statement::invalidate() context: %p\n", &*context);
-        context->cancelDisconnect();
+        if (context.get()) {
+            context->cancelDisconnect();
+        }
         valid = false;
     }
 

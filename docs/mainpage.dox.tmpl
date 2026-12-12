@@ -95,6 +95,12 @@ Sybase Client-Library/15.0/P-EBF13571 ESD #4/DRV.15.0.1/Linux x86_64/Linux 2.4.2
     configured has not chosen the connection, so the drivers are not refused for its sandbox.  With an older %Qore
     version, the setter of any option counts as code that chose the connection.
 
+    When a driver reconnects a lost connection internally, in a %Qore version that provides
+    \c qore_dbi_check_reconnect() (\c QORE_HAS_DBI_CHECK_RECONNECT) the reconnect is checked against the datasource's
+    sandbox policies in force at reconnect time before opening a new TDS connection.  If the policy refuses the
+    reconnect (for example, after a sandbox tightens its network or raw datasource policy), the driver raises the
+    denial without attempting to reconnect and aborts the datasource when the driver call finishes.
+
     @section sybasetrans Transaction Management
 
     Transaction management is supported by enabling chained transaction mode on each connection. In autocommit mode in the @ref Qore::SQL::Datasource class, Qore executes a commit after every request to the server.
