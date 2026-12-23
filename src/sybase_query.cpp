@@ -124,7 +124,7 @@ static std::string next_batch_token(const char*& s) {
             continue;
         }
         if (ch == '\'' || ch == '"' || ch == '[') {
-            return skip_delimited(s, ch == '[' ? ']' : ch) ? "?" : "INVALID";
+            return skip_delimited(s, ch == '[' ? ']' : ch) ? std::string(1, ch) : "!";
         }
         if (!is_name_char(ch)) {
             return std::string(1, ch);
@@ -142,12 +142,13 @@ static std::string next_batch_token(const char*& s) {
 // A session can change the setting even if a later statement fails. Scan the batch
 // only if it mentions the option. Keep the uncertainty until connection setup runs again.
 bool sybase_query::mayChangeChaining() const {
-    for (const char* s = buff(); (s = strpbrk(s, "IiCc")); ++s) {
-        if (!strncasecmp(s, "implicit_transactions", 21) || !strncasecmp(s, "chained", 7)) {
+    for (const char* s = buff(); (s = strpbrk(s, "IiCcAa")); ++s) {
+        if (!strncasecmp(s, "implicit_transactions", 21) || !strncasecmp(s, "chained", 7)
+                || !strncasecmp(s, "ansi_defaults", 13)) {
             const char* p = buff();
             while (*p) {
                 std::string word = next_batch_token(p);
-                if (word == "IMPLICIT_TRANSACTIONS" || word == "CHAINED") {
+                if (word == "IMPLICIT_TRANSACTIONS" || word == "CHAINED" || word == "ANSI_DEFAULTS") {
                     return true;
                 }
             }
@@ -157,51 +158,177 @@ bool sybase_query::mayChangeChaining() const {
     return false;
 }
 
-// Only called on a lost reply. T-SQL permits consecutive statements without a semicolon.
-bool sybase_query::mayCommit(bool chained) const {
-    const char* s = buff();
-    std::string verb = next_batch_token(s);
-    while (verb == ";") {
-        verb = next_batch_token(s);
+// The loss path only needs a small positive grammar. Do not guess whether an
+// unconsumed word is an alias, a clause or the start of another statement.
+namespace {
+class SingleStatement {
+public:
+    explicit SingleStatement(const char* sql) : s(sql), word(next_batch_token(s)) {
     }
-    if (verb == "SAVE") {
-        std::string kind = next_batch_token(s);
-        if (kind != "TRAN" && kind != "TRANSACTION") {
-            return true;
+
+    bool nonCommitting(bool chained) {
+        while (take(";")) {
         }
-    } else if (verb != "SELECT" && verb != "SET" && verb != "ROLLBACK"
-            && !(chained && (verb == "INSERT" || verb == "UPDATE" || verb == "DELETE" || verb == "MERGE"))) {
+        if (!statement(chained)) {
+            return false;
+        }
+        while (take(";")) {
+        }
+        return word.empty();
+    }
+
+private:
+    const char* s;
+    std::string word;
+
+    bool take(const char* text) {
+        if (word != text) {
+            return false;
+        }
+        word = next_batch_token(s);
         return true;
     }
 
-    bool ended = false;
-    bool expect_set = verb == "UPDATE";
-    std::string previous;
-    while (*s) {
-        std::string word = next_batch_token(s);
-        if (word.empty()) {
-            break;
+    bool name() {
+        if (word.empty() || !(isalpha(static_cast<unsigned char>(word[0])) || word[0] == '_'
+                || word == "[" || word == "\"")) {
+            return false;
         }
-        if (word == ";") {
-            ended = true;
-        } else if (ended) {
-            return true;
-        } else if (verb == "MERGE" && previous == "THEN"
-                && (word == "INSERT" || word == "UPDATE" || word == "DELETE")) {
-            expect_set = word == "UPDATE";
-        } else if (word == "SET" && expect_set) {
-            expect_set = false;
-        } else if ((verb == "SELECT" && word == "INTO") || word == "COMMIT" || word == "BEGIN"
-                || word == "EXEC" || word == "EXECUTE" || word == "IF" || word == "SET"
-                || word == "SELECT" || word == "INSERT" || word == "UPDATE" || word == "DELETE"
-                || word == "MERGE" || word == "ROLLBACK" || word == "SAVE" || word == "CREATE"
-                || word == "DROP" || word == "ALTER" || word == "TRUNCATE" || word == "DECLARE"
-                || word == "IMPLICIT_TRANSACTIONS" || word == "CHAINED" || word == "INVALID") {
-            return true;
-        }
-        previous = word;
+        word = next_batch_token(s);
+        return true;
     }
-    return false;
+
+    bool column() {
+        if (!name()) {
+            return false;
+        }
+        while (take(".")) {
+            if (!name()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool number() {
+        if (word.empty() || word.find_first_not_of("0123456789") != std::string::npos) {
+            return false;
+        }
+        word = next_batch_token(s);
+        return true;
+    }
+
+    bool value() {
+        if (take("N")) {
+            return take("'");
+        }
+        if (take("'") || take("NULL") || take("DEFAULT")) {
+            return true;
+        }
+        take("-");
+        return number() && (!take(".") || number());
+    }
+
+    bool values() {
+        if (!take("(")) {
+            return false;
+        }
+        do {
+            if (!value()) {
+                return false;
+            }
+        } while (take(","));
+        return take(")");
+    }
+
+    bool assignments() {
+        if (!take("SET")) {
+            return false;
+        }
+        do {
+            if (!column() || !take("=") || !(value() || column())) {
+                return false;
+            }
+        } while (take(","));
+        return true;
+    }
+
+    bool where() {
+        return !take("WHERE") || (column() && take("=") && value());
+    }
+
+    bool statement(bool chained) {
+        if (take("SELECT")) {
+            do {
+                if (!(take("*") || value() || column())) {
+                    return false;
+                }
+            } while (take(","));
+            return !take("FROM") || (column() && where());
+        }
+        if (take("SET")) {
+            return (take("NOCOUNT") || take("XACT_ABORT") || take("ANSI_NULLS")
+                || take("ANSI_WARNINGS") || take("QUOTED_IDENTIFIER")) && (take("ON") || take("OFF"));
+        }
+        if (take("SAVE")) {
+            return (take("TRAN") || take("TRANSACTION")) && name();
+        }
+        if (take("ROLLBACK")) {
+            if (take("TRAN") || take("TRANSACTION")) {
+                // A following word could start a new statement. Only consume delimited names.
+                return word.empty() || word == ";" || take("[") || take("\"");
+            }
+            take("WORK");
+            return true;
+        }
+        if (!chained) {
+            return false;
+        }
+        if (take("INSERT")) {
+            take("INTO");
+            if (!column()) {
+                return false;
+            }
+            if (take("(")) {
+                do {
+                    if (!name()) {
+                        return false;
+                    }
+                } while (take(","));
+                if (!take(")")) {
+                    return false;
+                }
+            }
+            if (!take("VALUES")) {
+                return false;
+            }
+            do {
+                if (!values()) {
+                    return false;
+                }
+            } while (take(","));
+            return true;
+        }
+        if (take("UPDATE")) {
+            return column() && assignments() && where();
+        }
+        if (take("DELETE")) {
+            take("FROM");
+            return column() && where();
+        }
+        if (take("MERGE")) {
+            take("INTO");
+            return column() && take("USING") && column() && take("ON") && column() && take("=") && column()
+                && take("WHEN") && take("MATCHED") && take("THEN")
+                && (take("DELETE") || (take("UPDATE") && assignments())) && take(";");
+        }
+        return false;
+    }
+};
+}
+
+bool sybase_query::mayCommit(bool chained) const {
+    return !SingleStatement(buff()).nonCommitting(chained);
 }
 
 // returns 0=OK, -1=error (exception raised)

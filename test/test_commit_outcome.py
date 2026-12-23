@@ -47,7 +47,7 @@ if (ENV.TEST_API == "auto") {
     ds.execRaw("if @@trancount > 0 rollback transaction");
 } else if (ENV.TEST_API == "unchained") {
     ds.execRaw("if @@trancount > 0 rollback transaction");
-    ds.execRaw("set implicit_transactions off");
+    ds.execRaw(ENV.TEST_SETTING);
 } else if (ENV.TEST_API != "insert" && ENV.TEST_API != "batch" && ENV.TEST_API != "procedure") {
     ds.exec(insert);
 }
@@ -157,13 +157,14 @@ printf("%s\n%d\n", config.host, config.port ?? 1433);
         host, port = endpoint.stdout.splitlines()
         cls.target = (host, int(port))
 
-    def check(self, cut, rows, command="COMMIT", api="dbi", unknown=None):
+    def check(self, cut, rows, command="COMMIT", api="dbi", unknown=None, setting="SET IMPLICIT_TRANSACTIONS OFF"):
         events = []
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
             listener.settimeout(15)
             env = dict(os.environ, PROXY_PORT=str(listener.getsockname()[1]), CUT_COMMAND=command, TEST_API=api,
+                       TEST_SETTING=setting,
                        TEST_TABLE="commit_test_" + secrets.token_hex(8))
             if "{table}" in command:
                 command = command.format(table=env["TEST_TABLE"])
@@ -254,15 +255,31 @@ try {
     def test_disabled_chaining(self):
         self.check("after", 1, "INSERT INTO {table} VALUES (1)", "unchained")
 
+    def test_ansi_defaults(self):
+        for state, rows in (("OFF", 1), ("ON", 0)):
+            with self.subTest(state=state):
+                self.check("after", rows, "INSERT INTO {table} VALUES (1)", "unchained",
+                           setting="SET ANSI_DEFAULTS " + state)
+
+    def test_scoped_setting(self):
+        # A SET in dynamic SQL is restored when EXEC returns on SQL Server.
+        self.check("after", 0, "INSERT INTO {table} VALUES (1)", "unchained", False,
+                   "EXEC ('SET IMPLICIT_TRANSACTIONS OFF')")
+
     def test_batch_classification(self):
         for sql in ("SELECT 'COMMIT; INTO'", "/* COMMIT */ SELECT [INTO] FROM T", "UPDATE T SET I=1",
                     "MERGE T USING S ON T.I=S.I WHEN MATCHED THEN UPDATE SET I=1;",
                     "INSERT INTO T VALUES ('SET IMPLICIT_TRANSACTIONS OFF')",
-                    "DELETE FROM T", "SET NOCOUNT ON", "SAVE TRANSACTION S", "ROLLBACK TRANSACTION"):
+                    "DELETE FROM T", "SELECT 1; -- PRINT 2", "SELECT * FROM T WHERE I = 1",
+                    "UPDATE T SET I=1 WHERE K=2", "SET NOCOUNT ON", "SAVE TRANSACTION S", "ROLLBACK TRANSACTION"):
             with self.subTest(sql=sql):
                 self.check("before", 0, sql, "batch", False)
         for sql in ("SELECT 1 INTO T", "SELECT 1; SELECT 2", "BEGIN TRANSACTION", "DROP TABLE T",
-                    "SET IMPLICIT_TRANSACTIONS OFF", "SET CHAINED OFF", "EXEC P"):
+                    "SET IMPLICIT_TRANSACTIONS OFF", "SET CHAINED OFF", "SET ANSI_DEFAULTS ON",
+                    "SET ANSI_DEFAULTS OFF", "EXEC P", "SELECT 1 PRINT 2", "SELECT 1 UNKNOWN_TAIL",
+                    "UPDATE T SET I=1 PRINT 2", "SET NOCOUNT ON PRINT 2", "DELETE FROM T PRINT 2",
+                    "INSERT INTO T VALUES (1) PRINT 2", "SAVE TRAN S PRINT 2", "ROLLBACK PRINT 2",
+                    "MERGE T USING S ON T.I=S.I WHEN MATCHED THEN DELETE; PRINT 2"):
             with self.subTest(sql=sql):
                 self.check("before", 0, sql, "batch", True)
 
