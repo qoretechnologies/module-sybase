@@ -56,6 +56,9 @@ public:
         m_cmd = *n_cmd;
     }
 
+    DLLLOCAL bool mayCommit(bool chained) const;
+    DLLLOCAL bool mayChangeChaining() const;
+
     DLLLOCAL const char * buff() const {
         return m_cmd.getBuffer();
     }

@@ -26,6 +26,7 @@
 #include <assert.h>
 #include <ctype.h>
 #include <string.h>
+#include <strings.h>
 
 #include "sybase.h"
 #include "sybase_query.h"
@@ -85,8 +86,249 @@ static bool skip_delimited(const char*& s, char close) {
     return false;
 }
 
+// The first character has already been consumed. Block comments nest in T-SQL.
+static bool skip_comment(char ch, const char*& s) {
+    if (ch == '-' && *s == '-') {
+        s += strcspn(s, "\r\n");
+        return true;
+    }
+    if (ch != '/' || *s != '*') {
+        return false;
+    }
+    ++s;
+    unsigned depth = 1;
+    while (*s && depth) {
+        if (*s == '/' && s[1] == '*') {
+            ++depth;
+            s += 2;
+        } else if (*s == '*' && s[1] == '/') {
+            --depth;
+            s += 2;
+        } else {
+            ++s;
+        }
+    }
+    return true;
+}
+
 static bool is_name_char(char c) {
     return isalnum(static_cast<unsigned char>(c)) || c == '_';
+}
+
+// Return one upper-case word or punctuation character. Do not interpret keywords in
+// comments, quoted values or delimited identifiers as transaction control statements.
+static std::string next_batch_token(const char*& s) {
+    while (*s) {
+        char ch = *s++;
+        if (isspace(static_cast<unsigned char>(ch)) || skip_comment(ch, s)) {
+            continue;
+        }
+        if (ch == '\'' || ch == '"' || ch == '[') {
+            return skip_delimited(s, ch == '[' ? ']' : ch) ? std::string(1, ch) : "!";
+        }
+        if (!is_name_char(ch)) {
+            return std::string(1, ch);
+        }
+        std::string word;
+        word += toupper(static_cast<unsigned char>(ch));
+        while (is_name_char(*s)) {
+            word += toupper(static_cast<unsigned char>(*s++));
+        }
+        return word;
+    }
+    return {};
+}
+
+// A session can change the setting even if a later statement fails. Scan the batch
+// only if it mentions the option. Keep the uncertainty until connection setup runs again.
+bool sybase_query::mayChangeChaining() const {
+    for (const char* s = buff(); (s = strpbrk(s, "IiCcAa")); ++s) {
+        if (!strncasecmp(s, "implicit_transactions", 21) || !strncasecmp(s, "chained", 7)
+                || !strncasecmp(s, "ansi_defaults", 13)) {
+            const char* p = buff();
+            while (*p) {
+                std::string word = next_batch_token(p);
+                if (word == "IMPLICIT_TRANSACTIONS" || word == "CHAINED" || word == "ANSI_DEFAULTS") {
+                    return true;
+                }
+            }
+            break;
+        }
+    }
+    return false;
+}
+
+// The loss path only needs a small positive grammar. Do not guess whether an
+// unconsumed word is an alias, a clause or the start of another statement.
+namespace {
+class SingleStatement {
+public:
+    explicit SingleStatement(const char* sql) : s(sql), word(next_batch_token(s)) {
+    }
+
+    bool nonCommitting(bool chained) {
+        while (take(";")) {
+        }
+        if (!statement(chained)) {
+            return false;
+        }
+        while (take(";")) {
+        }
+        return word.empty();
+    }
+
+private:
+    const char* s;
+    std::string word;
+
+    bool take(const char* text) {
+        if (word != text) {
+            return false;
+        }
+        word = next_batch_token(s);
+        return true;
+    }
+
+    bool name() {
+        if (word.empty() || !(isalpha(static_cast<unsigned char>(word[0])) || word[0] == '_'
+                || word == "[" || word == "\"")) {
+            return false;
+        }
+        word = next_batch_token(s);
+        return true;
+    }
+
+    bool column() {
+        if (!name()) {
+            return false;
+        }
+        while (take(".")) {
+            if (!name()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool number() {
+        if (word.empty() || word.find_first_not_of("0123456789") != std::string::npos) {
+            return false;
+        }
+        word = next_batch_token(s);
+        return true;
+    }
+
+    bool value() {
+        if (take("N")) {
+            return take("'");
+        }
+        if (take("'") || take("NULL") || take("DEFAULT")) {
+            return true;
+        }
+        take("-");
+        return number() && (!take(".") || number());
+    }
+
+    bool values() {
+        if (!take("(")) {
+            return false;
+        }
+        do {
+            if (!value()) {
+                return false;
+            }
+        } while (take(","));
+        return take(")");
+    }
+
+    bool assignments() {
+        if (!take("SET")) {
+            return false;
+        }
+        do {
+            if (!column() || !take("=") || !(value() || column())) {
+                return false;
+            }
+        } while (take(","));
+        return true;
+    }
+
+    bool where() {
+        return !take("WHERE") || (column() && take("=") && value());
+    }
+
+    bool statement(bool chained) {
+        if (take("SELECT")) {
+            do {
+                if (!(take("*") || value() || column())) {
+                    return false;
+                }
+            } while (take(","));
+            return !take("FROM") || (column() && where());
+        }
+        if (take("SET")) {
+            return (take("NOCOUNT") || take("XACT_ABORT") || take("ANSI_NULLS")
+                || take("ANSI_WARNINGS") || take("QUOTED_IDENTIFIER")) && (take("ON") || take("OFF"));
+        }
+        if (take("SAVE")) {
+            return (take("TRAN") || take("TRANSACTION")) && name();
+        }
+        if (take("ROLLBACK")) {
+            if (take("TRAN") || take("TRANSACTION")) {
+                // A following word could start a new statement. Only consume delimited names.
+                return word.empty() || word == ";" || take("[") || take("\"");
+            }
+            take("WORK");
+            return true;
+        }
+        if (!chained) {
+            return false;
+        }
+        if (take("INSERT")) {
+            take("INTO");
+            if (!column()) {
+                return false;
+            }
+            if (take("(")) {
+                do {
+                    if (!name()) {
+                        return false;
+                    }
+                } while (take(","));
+                if (!take(")")) {
+                    return false;
+                }
+            }
+            if (!take("VALUES")) {
+                return false;
+            }
+            do {
+                if (!values()) {
+                    return false;
+                }
+            } while (take(","));
+            return true;
+        }
+        if (take("UPDATE")) {
+            return column() && assignments() && where();
+        }
+        if (take("DELETE")) {
+            take("FROM");
+            return column() && where();
+        }
+        if (take("MERGE")) {
+            take("INTO");
+            return column() && take("USING") && column() && take("ON") && column() && take("=") && column()
+                && take("WHEN") && take("MATCHED") && take("THEN")
+                && (take("DELETE") || (take("UPDATE") && assignments())) && take(";");
+        }
+        return false;
+    }
+};
+}
+
+bool sybase_query::mayCommit(bool chained) const {
+    return !SingleStatement(buff()).nonCommitting(chained);
 }
 
 // returns 0=OK, -1=error (exception raised)
@@ -106,28 +348,7 @@ int sybase_query::init(const QoreString *cmd_text,
    while (*s) {
        char ch = *s++;
 
-       // skip line comments
-       if (ch == '-' && *s == '-') {
-           while (*s && *s != '\n' && *s != '\r') {
-               ++s;
-           }
-           continue;
-       }
-       // skip block comments, which nest in T-SQL
-       if (ch == '/' && *s == '*') {
-           ++s;
-           int depth = 1;
-           while (*s && depth) {
-               if (*s == '/' && s[1] == '*') {
-                   ++depth;
-                   s += 2;
-               } else if (*s == '*' && s[1] == '/') {
-                   --depth;
-                   s += 2;
-               } else {
-                   ++s;
-               }
-           }
+       if (skip_comment(ch, s)) {
            continue;
        }
        // skip single-quoted strings, double-quoted strings and identifiers, and bracketed identifiers; a doubled

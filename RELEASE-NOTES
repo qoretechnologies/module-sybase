@@ -1,3 +1,6 @@
+Version 1.5 sets arg.commit_outcome_unknown to True on exceptions when
+the connection is lost while waiting for a commit reply.
+
 Version 1.4 adds opt-in native Microsoft SQL Server bulk loading to the
 FreeTDS driver through the CT-Library BCP API.  The implementation provides
 bounded mutation-stream events, exact serialized-payload byte accounting,

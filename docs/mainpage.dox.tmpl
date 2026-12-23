@@ -105,6 +105,27 @@ Sybase Client-Library/15.0/P-EBF13571 ESD #4/DRV.15.0.1/Linux x86_64/Linux 2.4.2
 
     Transaction management is supported by enabling chained transaction mode on each connection. In autocommit mode in the @ref Qore::SQL::Datasource class, Qore executes a commit after every request to the server.
 
+    If a connection is lost after sending a request that may commit, the exception has
+    \c arg.commit_outcome_unknown set to \c True. Check durable state on a new connection before retrying.
+    This applies to \c Datasource::commit(), the commit issued by Qore in autocommit mode, and SQL sent
+    through \c exec(), \c execRaw(), or an SQL statement. A server rejection or a failure before sending
+    does not set the key.
+
+    |!Request whose reply is lost|!Key set
+    |DBI commit, SQL COMMIT, BEGIN TRANSACTION, DDL, procedure calls and multiple statements|Yes
+    |Single INSERT, UPDATE, DELETE or MERGE|Only if chained mode is uncertain
+    |Single SELECT without INTO, SAVE TRANSACTION or ROLLBACK|No
+    |SET NOCOUNT, XACT_ABORT, ANSI_NULLS, ANSI_WARNINGS or QUOTED_IDENTIFIER ON or OFF|No
+    |Other SET statements, including IMPLICIT_TRANSACTIONS, ANSI_DEFAULTS and CHAINED|Yes
+    |SELECT INTO and batches the driver cannot classify|Yes
+
+    The driver enables chained mode after login. SQL Server's ANSI_DEFAULTS setting also changes
+    IMPLICIT_TRANSACTIONS. After a batch mentions any of these three chaining options the
+    driver treats the mode as uncertain until reconnect, even if a later statement fails. The scanner
+    skips comments and quoted text. Only simple forms recognized through the end of the batch go unmarked.
+    Extra statements need no semicolon in Transact-SQL. Unrecognized clauses and complex single
+    statements can therefore receive the marker too.
+
     The transaction isolation level is left at the default, 1, \c "read committed", which is the default for all Qore drivers as well.
 
 */

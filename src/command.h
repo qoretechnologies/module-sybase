@@ -221,6 +221,8 @@ public:
                             ExceptionSink*);
 
 private:
+    DLLLOCAL bool lostPossibleCommit();
+
     ss::SafePtr<sybase_query> query;
 
     connection& m_conn;

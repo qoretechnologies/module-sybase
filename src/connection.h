@@ -246,6 +246,9 @@ public:
 
     // returns true if the server is still reachable on the connection, false if not
     DLLLOCAL bool ping() const;
+    DLLLOCAL bool chainedModeKnown() const { return chained_mode_known; }
+    DLLLOCAL void forgetChainedMode() { chained_mode_known = false; }
+    DLLLOCAL static void raiseUnknownCommit(ExceptionSink* xsink, const char* err, const char* desc);
 
     // invalidate / close any open statement
     DLLLOCAL void invalidateStatement() {
@@ -366,6 +369,7 @@ private:
     bool mssql = false;
     const QoreEncoding* enc = nullptr;
     Datasource* ds;
+    bool chained_mode_known = false;
     int numeric_support = OPT_NUM_OPTIMAL;
     int64 login_timeout = 60;
     const AbstractQoreZoneInfo* server_tz = nullptr;
