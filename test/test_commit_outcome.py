@@ -1,7 +1,7 @@
 """Exercise lost COMMIT replies against a disposable SQL Server instance.
 
 Set QORE_DB_CONNSTR_FREETDS for a disposable TCP server without TLS. The
-account must be able to create and drop a table.
+account must be able to create and drop tables and procedures.
 """
 import os
 import secrets
@@ -27,17 +27,34 @@ on_exit {
     observer.exec("drop table " + name);
     observer.commit();
 }
+string proc = name + "_commit";
+if (ENV.TEST_API == "procedure") {
+    observer.execRaw("create procedure " + proc + " as begin insert into " + name
+        + " values (1); commit transaction; end");
+    observer.commit();
+}
+on_exit {
+    if (ENV.TEST_API == "procedure") {
+        observer.execRaw("drop procedure " + proc);
+        observer.commit();
+    }
+}
 Datasource ds(config);
 string insert = "insert into " + name + " values (1)";
 if (ENV.TEST_API == "auto") {
     ds.setAutoCommit(True);
 } else if (ENV.TEST_API == "refused") {
     ds.execRaw("if @@trancount > 0 rollback transaction");
-} else if (ENV.TEST_API != "insert" && ENV.TEST_API != "refused") {
+} else if (ENV.TEST_API == "unchained") {
+    ds.execRaw("if @@trancount > 0 rollback transaction");
+    ds.execRaw("set implicit_transactions off");
+} else if (ENV.TEST_API != "insert" && ENV.TEST_API != "batch" && ENV.TEST_API != "procedure") {
     ds.exec(insert);
 }
 try {
-    if (ENV.TEST_API == "raw") {
+    if (ENV.TEST_API == "batch" || ENV.TEST_API == "procedure" || ENV.TEST_API == "unchained") {
+        ds.execRaw(ENV.CUT_COMMAND);
+    } else if (ENV.TEST_API == "raw") {
         ds.execRaw(" -- heading\n/* outer /* nested */ */ cOmMiT TRANSACTION");
     } else if (ENV.TEST_API == "refused") {
         ds.execRaw("commit transaction");
@@ -108,7 +125,7 @@ def relay(listener, target, command, cut, events):
                             while not packets[-1][1] & 1:
                                 packets.append(packet(server))
                             reply = packets[-1]
-                            if reply[0] != 4 or reply[-13] != 0xfd:
+                            if reply[0] != 4 or reply[-13] not in (0xfd, 0xfe):
                                 raise ValueError("expected DONE")
                             events.append("error" if reply[-12] & 2 else "ok")
                             if cut == "after":
@@ -140,7 +157,7 @@ printf("%s\n%d\n", config.host, config.port ?? 1433);
         host, port = endpoint.stdout.splitlines()
         cls.target = (host, int(port))
 
-    def check(self, cut, rows, command="COMMIT", api="dbi"):
+    def check(self, cut, rows, command="COMMIT", api="dbi", unknown=None):
         events = []
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -148,9 +165,12 @@ printf("%s\n%d\n", config.host, config.port ?? 1433);
             listener.settimeout(15)
             env = dict(os.environ, PROXY_PORT=str(listener.getsockname()[1]), CUT_COMMAND=command, TEST_API=api,
                        TEST_TABLE="commit_test_" + secrets.token_hex(8))
+            if "{table}" in command:
+                command = command.format(table=env["TEST_TABLE"])
+                env["CUT_COMMAND"] = command
             if api == "insert":
                 command = "INSERT INTO " + env["TEST_TABLE"].upper() + " VALUES (1)"
-            args = (listener, self.target, command.encode("utf-16le"), cut, events)
+            args = (listener, self.target, command.upper().encode("utf-16le"), cut, events)
             worker = threading.Thread(target=relay, args=args)
             worker.start()
             try:
@@ -172,7 +192,8 @@ printf("%s\n%d\n", config.host, config.port ?? 1433);
             return
         error, marker = status.split()
         self.assertTrue(error.startswith("TDS-"), error)
-        unknown = api not in ("insert", "refused") and command != "ROLLBACK"
+        if unknown is None:
+            unknown = api not in ("insert", "refused") and command != "ROLLBACK"
         self.assertEqual("1" if unknown else "0", marker)
 
     def test_connection_refused_before_send(self):
@@ -221,6 +242,29 @@ try {
 
     def test_uncommitted_insert(self):
         self.check("after", 0, api="insert")
+
+    def test_commit_in_batch(self):
+        for suffix in ("; COMMIT", " IF @@TRANCOUNT > 0 COMMIT", " /* comment */ COMMIT"):
+            with self.subTest(suffix=suffix):
+                self.check("after", 1, "INSERT INTO {table} VALUES (1)" + suffix, "batch")
+
+    def test_procedure(self):
+        self.check("after", 1, "EXEC {table}_commit", "procedure")
+
+    def test_disabled_chaining(self):
+        self.check("after", 1, "INSERT INTO {table} VALUES (1)", "unchained")
+
+    def test_batch_classification(self):
+        for sql in ("SELECT 'COMMIT; INTO'", "/* COMMIT */ SELECT [INTO] FROM T", "UPDATE T SET I=1",
+                    "MERGE T USING S ON T.I=S.I WHEN MATCHED THEN UPDATE SET I=1;",
+                    "INSERT INTO T VALUES ('SET IMPLICIT_TRANSACTIONS OFF')",
+                    "DELETE FROM T", "SET NOCOUNT ON", "SAVE TRANSACTION S", "ROLLBACK TRANSACTION"):
+            with self.subTest(sql=sql):
+                self.check("before", 0, sql, "batch", False)
+        for sql in ("SELECT 1 INTO T", "SELECT 1; SELECT 2", "BEGIN TRANSACTION", "DROP TABLE T",
+                    "SET IMPLICIT_TRANSACTIONS OFF", "SET CHAINED OFF", "EXEC P"):
+            with self.subTest(sql=sql):
+                self.check("before", 0, sql, "batch", True)
 
     def test_success(self):
         self.check("none", 1)

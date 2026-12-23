@@ -509,6 +509,9 @@ void command::send(ExceptionSink *xsink) {
    if (err != CS_SUCCEED) {
       m_conn.do_exception(xsink, "TDS-EXEC-ERROR", "ct_send() failed");
    }
+   if (query.get() && m_conn.chainedModeKnown() && query->mayChangeChaining()) {
+       m_conn.forgetChainedMode();
+   }
 }
 
 void command::initiate_language_command(const char* cmd_text, ExceptionSink* xsink) {
@@ -518,6 +521,10 @@ void command::initiate_language_command(const char* cmd_text, ExceptionSink* xsi
       m_conn.do_exception(xsink, "TDS-EXEC-ERROR", "ct_command(CS_LANG_CMD, '%s') failed with error %d",
           m_conn.maskMessage(cmd_text).c_str(), (int)err);
    }
+}
+
+bool command::lostPossibleCommit() {
+    return !m_conn.ping() && (!query.get() || query->mayCommit(m_conn.chainedModeKnown()));
 }
 
 bool command::fetch_row_into_buffers(ExceptionSink* xsink) {
@@ -547,7 +554,14 @@ bool command::fetch_row_into_buffers(ExceptionSink* xsink) {
     if (err == CS_ROW_FAIL) {
         m_conn.do_exception(xsink, "TDS-EXEC-EXCEPTION", "ct_fetch() returned CS_ROW_FAIL; %d rows read", (int)rows_read);
     } else {
-        m_conn.do_exception(xsink, "TDS-EXEC-EXCEPTION", "ct_fetch() returned errno %d", (int)err);
+        try {
+            m_conn.do_exception(xsink, "TDS-EXEC-EXCEPTION", "ct_fetch() returned errno %d", (int)err);
+        } catch (const ss::Error& e) {
+            if (!lostPossibleCommit()) {
+                throw;
+            }
+            connection::raiseUnknownCommit(xsink, e.getErr(), e.getDesc());
+        }
     }
     return false;
 }
@@ -884,7 +898,7 @@ command::ResType command::read_next_result1(bool& disconnect, ExceptionSink* xsi
         case CS_END_RESULTS:
             return RES_END;
         case CS_FAIL: {
-            bool unknown = lastRes == RES_NONE && query.get() && query->startsWithCommit() && !m_conn.ping();
+            bool unknown = lostPossibleCommit();
             if (cancelIntern())
                 disconnect = true;
             const char* desc = "command::read_output(): ct_results() failed with CS_FAIL, command canceled";

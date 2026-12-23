@@ -894,6 +894,8 @@ int connection::init(const char* username,
         do_exception(xsink, "TDS-INIT-ERROR", "ct_options(CS_OPT_CHAINXACTS) failed");
     }
 
+    chained_mode_known = true;
+
     // returns up to 1MB images or text values
     CS_INT cs_size = 1024 * 1024;
     ret = ct_options(m_connection, CS_SET, CS_OPT_TEXTSIZE, &cs_size, CS_UNUSED, 0);

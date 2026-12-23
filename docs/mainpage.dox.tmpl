@@ -105,14 +105,22 @@ Sybase Client-Library/15.0/P-EBF13571 ESD #4/DRV.15.0.1/Linux x86_64/Linux 2.4.2
 
     Transaction management is supported by enabling chained transaction mode on each connection. In autocommit mode in the @ref Qore::SQL::Datasource class, Qore executes a commit after every request to the server.
 
-    If the connection is lost after the driver sends a commit and before it receives the result, the exception
-    has \c arg.commit_outcome_unknown set to \c True. The server may already have committed the transaction.
-    Check the durable state on a new connection before retrying. This applies to \c Datasource::commit(),
-    the commit issued by Qore in autocommit mode, and SQL beginning with \c COMMIT sent through \c exec(),
-    \c execRaw(), or an SQL statement. A rejected commit, rollback, or failure before sending has no such key.
+    If a connection is lost after sending a request that may commit, the exception has
+    \c arg.commit_outcome_unknown set to \c True. Check durable state on a new connection before retrying.
+    This applies to \c Datasource::commit(), the commit issued by Qore in autocommit mode, and SQL sent
+    through \c exec(), \c execRaw(), or an SQL statement. A server rejection or a failure before sending
+    does not set the key.
 
-    The driver assumes chained transaction mode. It does not track manual changes to this setting, commits
-    inside stored procedures, or commits following other statements in a batch.
+    |!Request whose reply is lost|!Key set
+    |DBI commit, SQL COMMIT, BEGIN TRANSACTION, DDL, procedure calls and multiple statements|Yes
+    |Single INSERT, UPDATE, DELETE or MERGE|Only if chained mode is uncertain
+    |Single SELECT without INTO, SAVE TRANSACTION or ROLLBACK|No
+    |Single SET|Yes for IMPLICIT_TRANSACTIONS or CHAINED
+    |SELECT INTO and batches the driver cannot classify|Yes
+
+    The driver enables chained mode on connection setup. After a batch mentions a chaining option the
+    driver treats the mode as uncertain until reconnect, even if a later statement fails. The scanner
+    skips comments and quoted text. It can conservatively mark complex statements as possible batches.
 
     The transaction isolation level is left at the default, 1, \c "read committed", which is the default for all Qore drivers as well.
 

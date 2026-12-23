@@ -111,25 +111,97 @@ static bool skip_comment(char ch, const char*& s) {
     return true;
 }
 
-// Inspect only the first statement, and only on a failed results read.
-bool sybase_query::startsWithCommit() const {
-    const char* s = buff();
-    while (true) {
-        s += strspn(s, " \t\r\n\v\f;");
-        if (!*s) {
-            return false;
-        }
-        char ch = *s++;
-        if (!skip_comment(ch, s)) {
-            --s;
-            return !strncasecmp(s, "commit", 6) && (strchr(" \t\r\n\v\f;", s[6])
-                || !strncmp(s + 6, "/*", 2) || !strncmp(s + 6, "--", 2));
-        }
-    }
-}
-
 static bool is_name_char(char c) {
     return isalnum(static_cast<unsigned char>(c)) || c == '_';
+}
+
+// Return one upper-case word or punctuation character. Do not interpret keywords in
+// comments, quoted values or delimited identifiers as transaction control statements.
+static std::string next_batch_token(const char*& s) {
+    while (*s) {
+        char ch = *s++;
+        if (isspace(static_cast<unsigned char>(ch)) || skip_comment(ch, s)) {
+            continue;
+        }
+        if (ch == '\'' || ch == '"' || ch == '[') {
+            return skip_delimited(s, ch == '[' ? ']' : ch) ? "?" : "INVALID";
+        }
+        if (!is_name_char(ch)) {
+            return std::string(1, ch);
+        }
+        std::string word;
+        word += toupper(static_cast<unsigned char>(ch));
+        while (is_name_char(*s)) {
+            word += toupper(static_cast<unsigned char>(*s++));
+        }
+        return word;
+    }
+    return {};
+}
+
+// A session can change the setting even if a later statement fails. Scan the batch
+// only if it mentions the option. Keep the uncertainty until connection setup runs again.
+bool sybase_query::mayChangeChaining() const {
+    for (const char* s = buff(); (s = strpbrk(s, "IiCc")); ++s) {
+        if (!strncasecmp(s, "implicit_transactions", 21) || !strncasecmp(s, "chained", 7)) {
+            const char* p = buff();
+            while (*p) {
+                std::string word = next_batch_token(p);
+                if (word == "IMPLICIT_TRANSACTIONS" || word == "CHAINED") {
+                    return true;
+                }
+            }
+            break;
+        }
+    }
+    return false;
+}
+
+// Only called on a lost reply. T-SQL permits consecutive statements without a semicolon.
+bool sybase_query::mayCommit(bool chained) const {
+    const char* s = buff();
+    std::string verb = next_batch_token(s);
+    while (verb == ";") {
+        verb = next_batch_token(s);
+    }
+    if (verb == "SAVE") {
+        std::string kind = next_batch_token(s);
+        if (kind != "TRAN" && kind != "TRANSACTION") {
+            return true;
+        }
+    } else if (verb != "SELECT" && verb != "SET" && verb != "ROLLBACK"
+            && !(chained && (verb == "INSERT" || verb == "UPDATE" || verb == "DELETE" || verb == "MERGE"))) {
+        return true;
+    }
+
+    bool ended = false;
+    bool expect_set = verb == "UPDATE";
+    std::string previous;
+    while (*s) {
+        std::string word = next_batch_token(s);
+        if (word.empty()) {
+            break;
+        }
+        if (word == ";") {
+            ended = true;
+        } else if (ended) {
+            return true;
+        } else if (verb == "MERGE" && previous == "THEN"
+                && (word == "INSERT" || word == "UPDATE" || word == "DELETE")) {
+            expect_set = word == "UPDATE";
+        } else if (word == "SET" && expect_set) {
+            expect_set = false;
+        } else if ((verb == "SELECT" && word == "INTO") || word == "COMMIT" || word == "BEGIN"
+                || word == "EXEC" || word == "EXECUTE" || word == "IF" || word == "SET"
+                || word == "SELECT" || word == "INSERT" || word == "UPDATE" || word == "DELETE"
+                || word == "MERGE" || word == "ROLLBACK" || word == "SAVE" || word == "CREATE"
+                || word == "DROP" || word == "ALTER" || word == "TRUNCATE" || word == "DECLARE"
+                || word == "IMPLICIT_TRANSACTIONS" || word == "CHAINED" || word == "INVALID") {
+            return true;
+        }
+        previous = word;
+    }
+    return false;
 }
 
 // returns 0=OK, -1=error (exception raised)
