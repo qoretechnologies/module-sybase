@@ -130,6 +130,12 @@ connection::~connection() {
     }
 }
 
+void connection::raiseUnknownCommit(ExceptionSink* xsink, const char* err, const char* desc) {
+    ReferenceHolder<QoreHashNode> arg(new QoreHashNode(autoTypeInfo), xsink);
+    arg->setKeyValue("commit_outcome_unknown", true, xsink);
+    xsink->raiseExceptionArg(err, arg.release(), "%s", desc);
+}
+
 // FIXME: check for auto-reconnect here if ct_command fails
 int connection::direct_execute(const char* sql_text, ExceptionSink* xsink) {
     assert(sql_text && sql_text[0]);
@@ -166,10 +172,19 @@ int connection::direct_execute(const char* sql_text, ExceptionSink* xsink) {
         QoreSybaseCancelHelper cancel_helper(m_connection);
         err = ct_results(cmd, &result_type);
     }
-    if (err != CS_SUCCEED)
-        do_exception(xsink, "TDS-EXEC-ERROR",
-                    "connection::direct_execute(): ct_results()"
-                    " returned error code %d", err);
+    if (err != CS_SUCCEED) {
+        // Only a lost first reply after ct_send() succeeded leaves COMMIT in doubt.
+        try {
+            do_exception(xsink, "TDS-EXEC-ERROR",
+                "connection::direct_execute(): ct_results() returned error code %d", err);
+        } catch (const ss::Error& e) {
+            if (strcmp(sql_text, "commit") || ping()) {
+                throw;
+            }
+            raiseUnknownCommit(xsink, e.getErr(), e.getDesc());
+            return -1;
+        }
+    }
 
     if (result_type != CS_CMD_SUCCEED)
         do_check_exception(xsink, true, "TDS-EXEC-ERROR",

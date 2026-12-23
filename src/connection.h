@@ -246,6 +246,7 @@ public:
 
     // returns true if the server is still reachable on the connection, false if not
     DLLLOCAL bool ping() const;
+    DLLLOCAL static void raiseUnknownCommit(ExceptionSink* xsink, const char* err, const char* desc);
 
     // invalidate / close any open statement
     DLLLOCAL void invalidateStatement() {

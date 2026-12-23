@@ -56,6 +56,9 @@ failed=""
 # the tests must load the modules that this job built, not the copies that the image already has
 ${MODULE_SRC_DIR}/test/docker_test/check-loaded-modules.sh ${MODULE_SRC_DIR}/build gosu qore:qore
 
+if ! gosu qore:qore python3 test/test_commit_outcome.py -v; then
+    failed="${failed} test/test_commit_outcome.py"
+fi
 for test in test/*.qtest; do
     echo "=== running ${test} ==="
     if ! gosu qore:qore qore $test -vv; then

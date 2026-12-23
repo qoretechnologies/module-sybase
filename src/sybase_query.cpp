@@ -26,6 +26,7 @@
 #include <assert.h>
 #include <ctype.h>
 #include <string.h>
+#include <strings.h>
 
 #include "sybase.h"
 #include "sybase_query.h"
@@ -85,6 +86,48 @@ static bool skip_delimited(const char*& s, char close) {
     return false;
 }
 
+// The first character has already been consumed. Block comments nest in T-SQL.
+static bool skip_comment(char ch, const char*& s) {
+    if (ch == '-' && *s == '-') {
+        s += strcspn(s, "\r\n");
+        return true;
+    }
+    if (ch != '/' || *s != '*') {
+        return false;
+    }
+    ++s;
+    unsigned depth = 1;
+    while (*s && depth) {
+        if (*s == '/' && s[1] == '*') {
+            ++depth;
+            s += 2;
+        } else if (*s == '*' && s[1] == '/') {
+            --depth;
+            s += 2;
+        } else {
+            ++s;
+        }
+    }
+    return true;
+}
+
+// Inspect only the first statement, and only on a failed results read.
+bool sybase_query::startsWithCommit() const {
+    const char* s = buff();
+    while (true) {
+        s += strspn(s, " \t\r\n\v\f;");
+        if (!*s) {
+            return false;
+        }
+        char ch = *s++;
+        if (!skip_comment(ch, s)) {
+            --s;
+            return !strncasecmp(s, "commit", 6) && (strchr(" \t\r\n\v\f;", s[6])
+                || !strncmp(s + 6, "/*", 2) || !strncmp(s + 6, "--", 2));
+        }
+    }
+}
+
 static bool is_name_char(char c) {
     return isalnum(static_cast<unsigned char>(c)) || c == '_';
 }
@@ -106,28 +149,7 @@ int sybase_query::init(const QoreString *cmd_text,
    while (*s) {
        char ch = *s++;
 
-       // skip line comments
-       if (ch == '-' && *s == '-') {
-           while (*s && *s != '\n' && *s != '\r') {
-               ++s;
-           }
-           continue;
-       }
-       // skip block comments, which nest in T-SQL
-       if (ch == '/' && *s == '*') {
-           ++s;
-           int depth = 1;
-           while (*s && depth) {
-               if (*s == '/' && s[1] == '*') {
-                   ++depth;
-                   s += 2;
-               } else if (*s == '*' && s[1] == '/') {
-                   --depth;
-                   s += 2;
-               } else {
-                   ++s;
-               }
-           }
+       if (skip_comment(ch, s)) {
            continue;
        }
        // skip single-quoted strings, double-quoted strings and identifiers, and bracketed identifiers; a doubled

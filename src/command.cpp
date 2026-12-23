@@ -884,12 +884,15 @@ command::ResType command::read_next_result1(bool& disconnect, ExceptionSink* xsi
         case CS_END_RESULTS:
             return RES_END;
         case CS_FAIL: {
+            bool unknown = lastRes == RES_NONE && query.get() && query->startsWithCommit() && !m_conn.ping();
             if (cancelIntern())
                 disconnect = true;
-            // TODO: handle err == CS_FAIL
-            xsink->raiseException("TDS-EXEC-ERROR",
-                                "command::read_output(): ct_results() failed with"
-                                " CS_FAIL, command canceled");
+            const char* desc = "command::read_output(): ct_results() failed with CS_FAIL, command canceled";
+            if (unknown) {
+                connection::raiseUnknownCommit(xsink, "TDS-EXEC-ERROR", desc);
+            } else {
+                xsink->raiseException("TDS-EXEC-ERROR", "%s", desc);
+            }
             return RES_ERROR;
         }
         case CS_SUCCEED:

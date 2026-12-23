@@ -24,6 +24,7 @@ EXTRA_DIST = test/tds-diagnostic.cpp \
 	COPYING.MIT COPYING.LGPL AUTHORS README \
 	RELEASE-NOTES \
 	test/freetds-native-bulk-load.qtest \
+	test/test_commit_outcome.py \
 	test/sybase-statement.qtest \
 	test/sybase-types.qtest \
 	qore-sybase-modules.spec

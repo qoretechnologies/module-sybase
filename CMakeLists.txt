@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.5...3.29)
 # Copyright (C) 2026 Qore Technologies, s.r.o.
 
-project(qore-sybase-modules VERSION 1.4)
+project(qore-sybase-modules VERSION 1.5)
 
 set(CMAKE_MODULE_PATH ${CMAKE_SOURCE_DIR}/cmake)
 

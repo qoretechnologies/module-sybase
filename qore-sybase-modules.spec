@@ -10,8 +10,8 @@
 %bcond_without tests
 %bcond_without docs
 Name: qore-freetds-module
-Version: 1.4
-Release: 2%{?dist}
+Version: 1.5
+Release: 1%{?dist}
 Summary: FreeTDS database driver for Qore
 License: MIT OR LGPL-2.1-or-later
 URL: https://github.com/qoretechnologies/module-sybase
