@@ -10,7 +10,7 @@
 %bcond_without tests
 %bcond_without docs
 Name: qore-freetds-module
-Version: 1.5
+Version: 1.6
 Release: 1%{?dist}
 Summary: FreeTDS database driver for Qore
 License: MIT OR LGPL-2.1-or-later
