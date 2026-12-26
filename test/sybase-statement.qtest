@@ -80,7 +80,16 @@ public class SybaseStatementTest inherits QUnit::Test {
         SQLStatement stmt(ds);
         on_error stmt.rollback();
 
-        stmt.prepare("insert into " + TableName + " values (%v, %v)");
+        string sql = "insert into " + TableName + " values (%v, %v)";
+        stmt.prepare(sql, Numbers{0}, 0);
+        assertThrows("SQLSTATEMENT-DESCRIBE-ERROR", \stmt.describe());
+        # The connection supports one statement at a time. Close it before querying the table.
+        stmt.close();
+        testAssertionValue("prepared insert", ds.selectRow("select count(*) as n from " + TableName).n, 0);
+
+        stmt.prepare(sql);
+        assertThrows("SQLSTATEMENT-DESCRIBE-ERROR", \stmt.describe());
+        assertThrows("SQLSTATEMENT-DESCRIBE-ERROR", \stmt.describe());
         for (int i = 0; i < 5; i++) {
             stmt.exec(Numbers{i}, i);
             testAssertionValue("affected rows " + i, stmt.affectedRows(), 1);
@@ -321,6 +330,9 @@ public class SybaseStatementTest inherits QUnit::Test {
         stmt.prepare("select name, number, cast(number + 0.5 as decimal(10,2)) as amount, cast(number as float) as f, "
             "cast(1 as bit) as b, cast(0x01 as varbinary(4)) as bin, getdate() as dt, number as name from "
             + TableName + " order by number");
+        assertThrows("SQLSTATEMENT-DESCRIBE-ERROR", \stmt.describe());
+        assertThrows("SQLSTATEMENT-DESCRIBE-ERROR", \stmt.describe());
+        stmt.exec();
         hash<auto> d = stmt.describe();
         testAssertionValue("describe columns", keys d, ("name", "number", "amount", "f", "b", "bin", "dt", "name_1"));
         testAssertionValue("name", d.name{"name", "type", "nullable"}, {"name": "name", "type": NT_STRING,
@@ -350,6 +362,7 @@ public class SybaseStatementTest inherits QUnit::Test {
 
         # SQL without a result set has no columns
         stmt.prepare("update " + TableName + " set name = name where number = 99");
+        stmt.exec();
         testAssertionValue("describe DML", stmt.describe(), {});
         stmt.commit();
     }

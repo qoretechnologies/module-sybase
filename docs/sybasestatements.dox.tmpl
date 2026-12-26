@@ -20,6 +20,10 @@
     @ref Qore::SQL::SQLStatement "SQLStatement" is active, the existing statement will be canceled before starting the
     new statement.
 
+    Call \c exec() before describing a statement with the freetds or sybase driver. These drivers describe
+    columns of an executed result. Calling \c describe() on a prepared statement raises
+    \c SQLSTATEMENT-DESCRIBE-ERROR without sending the command.
+
     @ref Qore::SQL::SQLStatement::describe() "SQLStatement::describe()" describes the columns of the statement's
     result set in a hash keyed by column name, as the rows are returned; each column is described by a hash with the
     following keys:

@@ -71,6 +71,8 @@ public class FreetdsNativeBulkLoadTest inherits QUnit::Test {
         addTestCase("native FreeTDS supported types", \supportedTypesTest());
         addTestCase("BulkSqlUtil native FreeTDS BCP", \nativeBulkSqlUtilTest());
         addTestCase("native abort preserves prior transaction work", \savepointAbortTest());
+        addTestCase("commit is refused while a native load is active", \activeCommitTest());
+        addTestCase("rollback aborts an active native load", \activeRollbackTest());
         addTestCase("native finish participates in transaction", \transactionParticipationTest());
         addTestCase("native type error cleanup and reuse", \conversionErrorTest());
         addTestCase("native observer refusal", \observerRefusalTest());
@@ -289,13 +291,68 @@ public class FreetdsNativeBulkLoadTest inherits QUnit::Test {
 
         assertTrue(ds.bulkLoadBegin(TableName, ("id", "text_col"), NOTHING));
         ds.bulkLoadRows({"id": (11, 12), "text_col": ("native", "native")});
-        assertThrows("DBI:FREETDS:BULK-LOAD-ERROR", sub () { ds.commit(); });
-        assertThrows("DBI:FREETDS:BULK-LOAD-ERROR", sub () { ds.rollback(); });
         ds.bulkLoadEnd(False);
 
         assertEq(1, ds.selectRow(sprintf("select count(*) c from %s where id = 10", TableName)).c);
         assertEq(0, ds.selectRow(sprintf("select count(*) c from %s where id in (11, 12)", TableName)).c);
         ds.rollback();
+    }
+
+    #! Marks the connection with a temporary table, which the server drops when the connection is closed
+    private markConnection(Datasource ds) {
+        ds.execRaw("create table #qore_bulk_connection (id int)");
+        ds.commit();
+    }
+
+    #! Checks that the connection is still the marked one, and that it can load and commit rows
+    private checkConnection(Datasource ds) {
+        assertEq(1, ds.selectRow("select count(*) c from tempdb.sys.objects "
+            "where object_id = object_id('tempdb..#qore_bulk_connection')").c, "the connection is the same");
+        assertTrue(ds.bulkLoadBegin(TableName, ("id", "text_col"), NOTHING));
+        ds.bulkLoadRows({"id": (18,), "text_col": ("again",)});
+        ds.bulkLoadEnd(True);
+        ds.commit();
+        assertEq("again", ds.selectRow(sprintf("select text_col from %s", TableName)).text_col);
+        ds.commit();
+    }
+
+    activeCommitTest() {
+        Datasource ds = setupTable();
+        on_exit dropTables(ds);
+        markConnection(ds);
+        ds.execRaw(sprintf("insert into %s (id, text_col) values (15, 'before')", TableName));
+
+        assertTrue(ds.bulkLoadBegin(TableName, ("id", "text_col"), NOTHING));
+        ds.bulkLoadRows({"id": (16, 17), "text_col": ("native", "native")});
+        assertThrows("DBI:FREETDS:BULK-LOAD-ERROR",
+            "cannot commit while a native FreeTDS bulk-load operation is active", sub () { ds.commit(); });
+
+        # nothing has been committed in any case; a Qore version that rolls the transaction back after a refused commit
+        # (qore#9799) has ended the load with it
+        try {
+            ds.bulkLoadEnd(False);
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq("DBI:FREETDS:BULK-LOAD-ERROR", ex.err);
+            assertEq("no native FreeTDS bulk-load operation is active", ex.desc);
+        }
+        ds.rollback();
+        assertEq(0, ds.selectRow(sprintf("select count(*) c from %s", TableName)).c);
+        checkConnection(ds);
+    }
+
+    activeRollbackTest() {
+        Datasource ds = setupTable();
+        on_exit dropTables(ds);
+        markConnection(ds);
+        ds.execRaw(sprintf("insert into %s (id, text_col) values (15, 'before')", TableName));
+
+        assertTrue(ds.bulkLoadBegin(TableName, ("id", "text_col"), NOTHING));
+        ds.bulkLoadRows({"id": (16, 17), "text_col": ("native", "native")});
+        ds.rollback();
+        assertThrows("DBI:FREETDS:BULK-LOAD-ERROR", "no native FreeTDS bulk-load operation is active",
+            sub () { ds.bulkLoadEnd(False); });
+        assertEq(0, ds.selectRow(sprintf("select count(*) c from %s", TableName)).c);
+        checkConnection(ds);
     }
 
     transactionParticipationTest() {

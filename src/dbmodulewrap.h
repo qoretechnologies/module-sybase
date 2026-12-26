@@ -216,6 +216,13 @@ public:
         return 0;
     }
 
+    // This driver sends a language command and obtains its column metadata from the result.
+    static int exec_describe(SQLStatement*, ExceptionSink* xsink) {
+        xsink->raiseException("SQLSTATEMENT-DESCRIBE-ERROR", "this driver requires an executed result for "
+            "SQLStatement::describe()");
+        return -1;
+    }
+
     static int exec(SQLStatement* stmt, ExceptionSink* xsink) {
         StatementHelper sh(stmt);
         typename Module::Connection::CallGuard guard(sh.conn());
@@ -296,6 +303,7 @@ public:
         methods.add(QDBI_METHOD_STMT_BIND_PLACEHOLDERS, bind_placeholders);
         methods.add(QDBI_METHOD_STMT_BIND_VALUES, bind_values);
         methods.add(QDBI_METHOD_STMT_EXEC, exec);
+        methods.add(QDBI_METHOD_STMT_EXEC_DESCRIBE, exec_describe);
         methods.add(QDBI_METHOD_STMT_DEFINE, define);
         methods.add(QDBI_METHOD_STMT_FETCH_ROW, fetch_row);
         methods.add(QDBI_METHOD_STMT_FETCH_ROWS, fetch_rows);
