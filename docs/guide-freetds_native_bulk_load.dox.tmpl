@@ -57,8 +57,10 @@ op.endStream();
     Native loading starts a server transaction if the datasource has not yet caused one to begin, then creates a
     savepoint.  A successful native end closes BCP but does not commit; the caller remains responsible for committing
     or rolling back.  An unsuccessful end first closes the BCP protocol, then rolls back to the savepoint, preserving
-    work performed by the caller before the native load.  Calling commit or rollback while BCP is active is rejected;
-    finish or discard the bulk operation first.  Destruction and connection cleanup provide an emergency abort.
+    work performed by the caller before the native load.  Calling commit while BCP is active is rejected; finish or
+    discard the bulk operation first.  A %Qore version that rolls the transaction back after a refused commit also ends
+    the load with it.  Rolling the transaction back aborts an active load.  Destruction and connection cleanup provide
+    an emergency abort.
 
     Native BCP has SQL Server bulk-copy semantics, which can differ from ordinary inserts for triggers, constraints,
     logging, and error granularity.  This is why native loading is never selected by default.

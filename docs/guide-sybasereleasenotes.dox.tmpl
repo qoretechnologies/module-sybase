@@ -7,6 +7,9 @@
     @section sybase_1_6 sybase Driver Version 1.6
     - @ref sybase_statements "SQLStatement::describe()" requires an executed result
       (<a href="https://github.com/qoretechnologies/qore/issues/10030">issue 10030</a>)
+    - a rollback aborts an active native bulk load of the \c freetds driver instead of being refused, and the
+      connection stays usable after it and after a commit that is refused while a load is active (see
+      @ref sybasefreetds_native_bulk_loadguide)
 
     @section sybase_1_5 sybase Driver Version 1.5
     - A lost commit reply now sets \c arg.commit_outcome_unknown on the exception (see @ref sybasetrans).

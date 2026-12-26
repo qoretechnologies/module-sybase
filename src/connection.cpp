@@ -615,9 +615,9 @@ int connection::commit(ExceptionSink *xsink) {
 // returns 0=OK, -1=error (exception raised)
 int connection::rollback(ExceptionSink *xsink) {
 #if defined(FREETDS) && defined(HAVE_QORE_BULK_LOAD) && defined(HAVE_FREETDS_BULK)
-    if (bulk_load) {
-        xsink->raiseException("DBI:FREETDS:BULK-LOAD-ERROR",
-            "cannot roll back while a native FreeTDS bulk-load operation is active; abort it first");
+    // the load ends with the transaction; a refusal here would cost the connection, as Qore closes a connection that
+    // cannot roll its transaction back (qoretechnologies/qore#9799)
+    if (bulk_load && bulkLoadEnd(false, xsink)) {
         return -1;
     }
 #endif
