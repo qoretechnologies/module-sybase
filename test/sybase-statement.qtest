@@ -80,10 +80,16 @@ public class SybaseStatementTest inherits QUnit::Test {
         SQLStatement stmt(ds);
         on_error stmt.rollback();
 
-        stmt.prepare("insert into " + TableName + " values (%v, %v)");
+        string sql = "insert into " + TableName + " values (%v, %v)";
+        stmt.prepare(sql, Numbers{0}, 0);
         assertThrows("SQLSTATEMENT-DESCRIBE-ERROR", \stmt.describe());
-        assertThrows("SQLSTATEMENT-DESCRIBE-ERROR", \stmt.describe());
+        # The connection supports one statement at a time. Close it before querying the table.
+        stmt.close();
         testAssertionValue("prepared insert", ds.selectRow("select count(*) as n from " + TableName).n, 0);
+
+        stmt.prepare(sql);
+        assertThrows("SQLSTATEMENT-DESCRIBE-ERROR", \stmt.describe());
+        assertThrows("SQLSTATEMENT-DESCRIBE-ERROR", \stmt.describe());
         for (int i = 0; i < 5; i++) {
             stmt.exec(Numbers{i}, i);
             testAssertionValue("affected rows " + i, stmt.affectedRows(), 1);
