@@ -216,9 +216,9 @@ public:
         return 0;
     }
 
-    // CT-Library describes columns of a result only after the command has been sent.
+    // This driver sends a language command and obtains its column metadata from the result.
     static int exec_describe(SQLStatement*, ExceptionSink* xsink) {
-        xsink->raiseException("SQLSTATEMENT-DESCRIBE-ERROR", "CT-Library requires an executed result for "
+        xsink->raiseException("SQLSTATEMENT-DESCRIBE-ERROR", "this driver requires an executed result for "
             "SQLStatement::describe()");
         return -1;
     }
