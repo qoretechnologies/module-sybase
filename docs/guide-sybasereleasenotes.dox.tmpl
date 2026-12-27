@@ -10,6 +10,14 @@
     - a rollback aborts an active native bulk load of the \c freetds driver instead of being refused, and the
       connection stays usable after it and after a commit that is refused while a load is active (see
       @ref sybasefreetds_native_bulk_loadguide)
+    - \c datetime, \c smalldatetime and \c time values are read, and dates are bound, as local times of the server's
+      time zone (the \c timezone option), as documented.  They were read as local times of the program's time zone, so
+      existing data gives other date/time values than before to a program in another time zone than the server.  Dates
+      were bound as local times of their own time zone, so every program, also one in the server's time zone, wrote
+      a wrong value for a date in another time zone than the server's; values written that way may have to be corrected
+      (see @ref sybase_timezoneguide; <a href="https://github.com/qoretechnologies/qore/issues/10350">issue 10350</a>)
+    - dates before 1970 with a time of day, and times that are rounded up to the end of a day, are bound with a valid
+      time of day (<a href="https://github.com/qoretechnologies/qore/issues/10350">issue 10350</a>)
 
     @section sybase_1_5 sybase Driver Version 1.5
     - A lost commit reply now sets \c arg.commit_outcome_unknown on the exception (see @ref sybasetrans).

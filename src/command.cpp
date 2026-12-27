@@ -671,7 +671,7 @@ void command::set_params(sybase_query &query, const QoreListNode* args, Exceptio
                     // this is the only reliable way to bind values with sub-second resolution
                     CS_DATETIME dt;
                     ss::Conversions conv;
-                    if (conv.DateTime_to_DATETIME(date, dt, xsink)) {
+                    if (conv.DateTime_to_DATETIME(date, dt, m_conn.getTZ(), xsink)) {
                         throw ss::Error("TDS-EXEC-ERROR", "can't convert date");
                     }
 
@@ -1705,7 +1705,7 @@ QoreValue command::get_value(const CS_DATAFMT_EX& datafmt, const output_value_bu
         case CS_DATETIME4_TYPE: {
             ss::Conversions conv;
             CS_DATETIME4* value = (CS_DATETIME4*)(buffer.value);
-            return conv.DATETIME4_to_DateTime(*value);
+            return conv.DATETIME4_to_DateTime(*value, m_conn.getTZ());
         }
 
 #ifdef CS_BIGDATETIME_TYPE

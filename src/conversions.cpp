@@ -54,18 +54,16 @@ DateTimeNode* Conversions::TIME_to_DateTime(CS_DATETIME& dt, const AbstractQoreZ
 
     // use floating point to get more accurate 1/3 s
     double ts = round((double)(dt.dttime - (secs * 300)) * 3.3333333);
-    DateTimeNode* rv = new DateTimeNode(secs, (int)ts);
-    try { if (tz) rv->setZone(tz); } catch(...) {}
-    return rv;
+    // the value is a local time of the server's time zone (qore#10350)
+    return DateTimeNode::makeAbsoluteLocal(tz, secs, (int)ts * 1000);
 }
 
 DateTimeNode* Conversions::DATETIME_to_DateTime(CS_DATETIME& dt, const AbstractQoreZoneInfo* tz) {
     int64 secs = dt.dttime / 300;
     // use floating point to get more accurate 1/3 s
     double ts = round((double)(dt.dttime - (secs * 300)) * 3.3333333);
-    DateTimeNode* rv = new DateTimeNode(secs + dt.dtdays * 86400ll - SYB_SECS_TO_EPOCH, (int)ts);
-    try { if (tz) rv->setZone(tz); } catch(...) {}
-    return rv;
+    // the value is a local time of the server's time zone (qore#10350)
+    return DateTimeNode::makeAbsoluteLocal(tz, secs + dt.dtdays * 86400ll - SYB_SECS_TO_EPOCH, (int)ts * 1000);
 }
 
 DateTimeNode* Conversions::BIGDATETIME_to_DateTime(uint64_t dt, const AbstractQoreZoneInfo* tz) {
@@ -93,9 +91,11 @@ DateTimeNode* Conversions::DATE_to_DateTime(unsigned dt, const AbstractQoreZoneI
     return DateTimeNode::makeAbsoluteLocal(tz, secs, 0);
 }
 
+// 9999-12-31 23:59:59 as an epoch offset in seconds
+static constexpr int64 SYB_MAX_EPOCH = 253402300799ll;
+
 static int check_epoch(int64 secs, const DateTime &dt, ExceptionSink *xsink) {
-    // 9999-12-31 23:59:59 has an epoch offset of: 253402300799 seconds
-    if (secs > 253402300799ll) {
+    if (secs > SYB_MAX_EPOCH) {
         QoreStringNode *desc = new QoreStringNode("maximum sybase datetime value is 9999-12-31, date passed: ");
         dt.format(*desc, "YYYY-DD-MM");
         xsink->raiseException("TDS-DATE-ERROR", desc);
@@ -111,35 +111,51 @@ static int check_epoch(int64 secs, const DateTime &dt, ExceptionSink *xsink) {
     return 0;
 }
 
-int Conversions::DateTime_to_DATETIME(const DateTime* dt, CS_DATETIME &out, ExceptionSink* xsink) {
+int Conversions::DateTime_to_DATETIME(const DateTime* dt, CS_DATETIME &out, const AbstractQoreZoneInfo* tz,
+        ExceptionSink* xsink) {
     if (dt->isRelative()) {
         xsink->raiseException("TDS-DATE-ERROR", "relative date passed for binding as absolute date");
         return -1;
     }
-    int64 secs = dt->getEpochSeconds();
+    // the value is written as a local time of the server's time zone, as it is read (qore#10350)
+    DateTime local(*dt);
+    local.setZone(tz);
+    int64 secs = local.getEpochSeconds();
 
     if (check_epoch(secs, *dt, xsink)) {
         return -1;
     }
 
-    int days = secs / 86400;
-    out.dtdays = days + SYB_DAYS_TO_EPOCH;
-
+    // the time of day is in units of 1/300 s
 #ifdef _QORE_HAS_TIME_ZONES
-    // use floating point to get more accurate 1/3 s
-    double ts = round((double)dt->getMicrosecond() / 3333.3333333);
+    int ticks = (int)round((double)dt->getMicrosecond() / 3333.3333333);
 #else
-    // use floating point to get more accurate 1/3 s
-    double ts = round((double)dt->getMillisecond() / 3.3333333);
+    int ticks = (int)round((double)dt->getMillisecond() / 3.3333333);
 #endif
-    out.dttime = (secs - (days * 86400)) * 300 + (int)ts;
+    if (ticks >= 300) {
+        // rounded up to the next second, which can be on the next day; the last second of the range has no next one
+        if (secs < SYB_MAX_EPOCH) {
+            ++secs;
+            ticks = 0;
+        } else {
+            ticks = 299;
+        }
+    }
+
+    // days are rounded down also before 1970, so that the time of day is never negative
+    int64 days = secs / 86400;
+    if (secs % 86400 < 0) {
+        --days;
+    }
+    out.dtdays = (CS_INT)(days + SYB_DAYS_TO_EPOCH);
+    out.dttime = (CS_INT)((secs - days * 86400) * 300 + ticks);
 
     return 0;
 }
 
-DateTimeNode * Conversions::DATETIME4_to_DateTime(CS_DATETIME4 &dt) {
+DateTimeNode* Conversions::DATETIME4_to_DateTime(CS_DATETIME4& dt, const AbstractQoreZoneInfo* tz) {
     int64 secs = dt.minutes * 60LL + dt.days * 86400LL - SYB_SECS_TO_EPOCH;
-    return new DateTimeNode(secs);
+    return DateTimeNode::makeAbsoluteLocal(tz, secs, 0);
 }
 
 } // namespace ss

@@ -36,13 +36,14 @@
 namespace ss {
 class Conversions {
 public:
-    DLLLOCAL static int DateTime_to_DATETIME(const DateTime* dt, CS_DATETIME& out, ExceptionSink* xsink);
+    DLLLOCAL static int DateTime_to_DATETIME(const DateTime* dt, CS_DATETIME& out, const AbstractQoreZoneInfo* tz,
+        ExceptionSink* xsink);
 
-    DLLLOCAL static DateTimeNode *TIME_to_DateTime(CS_DATETIME &dt, const AbstractQoreZoneInfo *tz = nullptr);
+    DLLLOCAL static DateTimeNode *TIME_to_DateTime(CS_DATETIME &dt, const AbstractQoreZoneInfo *tz);
 
-    DLLLOCAL static DateTimeNode* DATETIME_to_DateTime(CS_DATETIME& dt, const AbstractQoreZoneInfo *tz = nullptr);
+    DLLLOCAL static DateTimeNode* DATETIME_to_DateTime(CS_DATETIME& dt, const AbstractQoreZoneInfo *tz);
 
-    DLLLOCAL static DateTimeNode* DATETIME4_to_DateTime(CS_DATETIME4& dt);
+    DLLLOCAL static DateTimeNode* DATETIME4_to_DateTime(CS_DATETIME4& dt, const AbstractQoreZoneInfo* tz);
 
     DLLLOCAL static DateTimeNode* BIGDATETIME_to_DateTime(uint64_t dt, const AbstractQoreZoneInfo *tz = nullptr);
 
