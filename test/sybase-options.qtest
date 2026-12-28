@@ -19,6 +19,10 @@ public class OptionsTest inherits QUnit::Test {
         addTestCase("string-numbers option", \testStringNumbers());
         addTestCase("numeric-numbers option", \testNumericNumbers());
         addTestCase("timezone option", \testTimezoneOption());
+        addTestCase("local times of the server's time zone", \testServerTimeZone());
+        addTestCase("explicit date binds", \testExplicitDateBind());
+        addTestCase("datetimeoffset values", \testDateTimeOffset());
+        addTestCase("dates before 1900 and refused dates", \testDateRange());
         addTestCase("tds-version option", \testTdsVersionOption());
         addTestCase("tds-version setOption", \testTdsVersionSetOption());
         addTestCase("tds-version invalid value", \testTdsVersionInvalid());
@@ -126,6 +130,190 @@ public class OptionsTest inherits QUnit::Test {
         # The timezone info should be accessible via info()
         hash<auto> info = row.server_time.info();
         assertTrue(info.hasKey("zone"), "timezone info present in date");
+    }
+
+    #! qore#10350: a value is a local time of the server's time zone, whatever the time zone of the program is
+    testServerTimeZone() {
+        TimeZone old = TimeZone::get();
+        on_exit TimeZone::set(old);
+        foreach string zone in (("UTC", "America/New_York", "Asia/Tokyo")) {
+            TimeZone::set(new TimeZone(zone));
+            Datasource ds = getDs("timezone=Europe/Prague");
+            on_exit ds.close();
+            hash<auto> row = ds.selectRow("select cast('2026-07-01T12:30:00.250' as datetime) as dt, "
+                "cast('2026-07-01T12:30:00' as smalldatetime) as sdt, "
+                "cast('2026-03-29T02:30:00' as datetime) as gap");
+            assertEq(2026-07-01T12:30:00.250+02:00, row.dt, zone + " datetime");
+            assertEq(2026-07-01T12:30:00+02:00, row.sdt, zone + " smalldatetime");
+            assertEq("2026-07-01 12:30", row.dt.format("YYYY-MM-DD HH:mm"), zone + " datetime local time");
+            assertEq("2026-07-01 12:30", row.sdt.format("YYYY-MM-DD HH:mm"), zone + " smalldatetime local time");
+            # a date is bound as a local time of the server's time zone, and gives the same instant when it is read
+            date d = 2026-07-01T12:30:00.250Z;
+            row = ds.selectRow("select %v as dt, convert(varchar(19), cast(%v as datetime), 126) as txt", d, d) + {
+                "gap": row.gap,
+            };
+            assertEq(d, row.dt, zone + " bound date");
+            assertEq("2026-07-01T14:30:00", row.txt, zone + " bound date local time");
+            # a local time that the server's time zone skips is resolved as by a date literal in that time zone
+            assertEq((new TimeZone("Europe/Prague")).date("2026-03-29T02:30:00"), row.gap, zone + " gap");
+            # the days before 1970, the last moment of a day and dates after 2038 are bound with a valid time of day
+            foreach hash<auto> i in (
+                {"d": 1950-01-01T00:00:00Z, "txt": "1950-01-01T01:00:00"},
+                {"d": 1960-05-05T12:30:00.500Z, "txt": "1960-05-05T13:30:00.500"},
+                {"d": 1969-12-31T22:30:00Z, "txt": "1969-12-31T23:30:00"},
+                {"d": 1969-12-31T23:00:00Z, "txt": "1970-01-01T00:00:00"},
+                {"d": 2040-07-01T12:30:00Z, "txt": "2040-07-01T14:30:00"},
+                # the server has units of 1/300 second
+                {"d": 1950-06-30T22:59:59.999Z, "txt": "1950-07-01T00:00:00", "back": 1950-06-30T23:00:00Z},
+                {"d": 2026-06-30T21:59:59.999Z, "txt": "2026-07-01T00:00:00", "back": 2026-06-30T22:00:00Z},
+                {"d": 9999-12-31T22:59:59.999Z, "txt": "9999-12-31T23:59:59.997",
+                    "back": 9999-12-31T22:59:59.997Z},
+                # a date without a time of day in the program's time zone, which has one in the server's
+                {"d": (new TimeZone(zone)).date("1950-01-01"), "txt": {
+                    "UTC": "1950-01-01T01:00:00",
+                    "America/New_York": "1950-01-01T06:00:00",
+                    "Asia/Tokyo": "1949-12-31T16:00:00",
+                }{zone}},
+            ) {
+                row = ds.selectRow("select %v as dt, convert(varchar(23), cast(%v as datetime), 126) as txt", i.d,
+                    i.d);
+                assertEq(i.txt, row.txt, sprintf("%s bound %y local time", zone, i.d));
+                assertEq(i.back ?? i.d, row.dt, sprintf("%s bound %y", zone, i.d));
+            }
+        }
+    }
+
+    #! qore#10360: an explicit bind is one parameter like any other
+    testExplicitDateBind() {
+        Datasource ds = getDs("timezone=Europe/Prague");
+        on_exit ds.close();
+        date d = 2026-07-01T12:30:00.250123Z;
+        foreach string type in (getBindTypes()) {
+            hash<auto> row = ds.selectRow("select %v as a, %v as b, %v as c, %v as d", 1, {"type": type, "value": d},
+                "x", 2);
+            assertEq({"a": 1, "c": "x", "d": 2}, row{"a", "c", "d"}, type + " parameters around an explicit bind");
+            row = ds.selectRow("select %v as a, %v as b, %v as c", {"type": type, "value": d},
+                {"type": type, "value": d}, 3);
+            assertEq(row.a, row.b, type + " two explicit binds");
+            assertEq(3, row.c, type + " parameter after two explicit binds");
+            foreach auto v in ((NULL, NOTHING)) {
+                row = ds.selectRow("select %v as a, %v as b, case when %v is null then 1 else 0 end as c",
+                    {"type": type, "value": v}, 4, {"type": type, "value": v});
+                assertEq({"a": NULL, "b": 4, "c": 1}, row, sprintf("%s value %y", type, v));
+            }
+            assertThrows("TDS-BIND-ERROR", "expecting type 'date'", sub () {
+                ds.selectRow("select %v as a", {"type": type, "value": "2026-07-01"});
+            });
+            assertThrows("TDS-BIND-ERROR", "relative", sub () {
+                ds.selectRow("select %v as a", {"type": type, "value": 2D});
+            });
+        }
+        # the time is a local time of the server's time zone
+        assertEq("2026-07-01T14:30:00.250123", ds.selectRow("select %v as a", {"type": "date", "value": d}).a,
+            "date text");
+        assertThrows("TDS-BIND-ERROR", "unknown explicit bind type", sub () {
+            ds.selectRow("select %v as a", {"type": "other", "value": d});
+        });
+    }
+
+    #! qore#10360: a datetimeoffset value is read as the instant in the column, and can be written as one
+    testDateTimeOffset() {
+        checkDateTimeOffsetSupport();
+        TimeZone old = TimeZone::get();
+        on_exit TimeZone::set(old);
+        foreach string zone in (("UTC", "America/New_York", "Asia/Tokyo")) {
+            TimeZone::set(new TimeZone(zone));
+            Datasource ds = getDs("timezone=Europe/Prague");
+            on_exit ds.close();
+            # values from the server
+            foreach hash<auto> i in (
+                {"txt": "2026-07-01T12:30:00.250+05:00", "d": 2026-07-01T07:30:00.250Z},
+                {"txt": "2026-07-01T12:30:00+02:00", "d": 2026-07-01T10:30:00Z},
+                {"txt": "2026-07-01T12:30:00.123456-03:30", "d": 2026-07-01T16:00:00.123456Z},
+                # Qore dates have microseconds, the column has units of 100 ns
+                {"txt": "2026-07-01T12:30:00.1234567+00:00", "d": 2026-07-01T12:30:00.123456Z},
+                # in the server's time zone these instants are in the skipped and in the repeated hour
+                {"txt": "2026-03-29T02:30:00+00:00", "d": 2026-03-29T02:30:00Z},
+                {"txt": "2026-10-25T00:30:00+00:00", "d": 2026-10-25T00:30:00Z},
+                {"txt": "2026-10-25T01:30:00+00:00", "d": 2026-10-25T01:30:00Z},
+                {"txt": "1950-01-01T00:00:00+14:00", "d": 1949-12-31T10:00:00Z},
+                {"txt": "0001-01-01T00:00:00+00:00", "d": 0001-01-01T00:00:00Z},
+                {"txt": "9999-12-31T23:59:59.999999+00:00", "d": 9999-12-31T23:59:59.999999Z},
+            ) {
+                hash<auto> row = ds.selectRow("select cast(%v as datetimeoffset) as v", i.txt);
+                assertEq(i.d, row.v, sprintf("%s read %s", zone, i.txt));
+            }
+            date d = ds.selectRow("select cast('2026-07-01T12:30:00+05:00' as datetimeoffset) as v").v;
+            assertEq("2026-07-01 09:30", d.format("YYYY-MM-DD HH:mm"), zone + " shown in the server's time zone");
+            assertEq(NULL, ds.selectRow("select cast(null as datetimeoffset) as v").v, zone + " null");
+
+            # written with the explicit bind, with the offset of the date
+            foreach hash<auto> i in (
+                {"d": 2026-07-01T12:30:00.123456Z, "txt": "2026-07-01T12:30:00.1234560+00:00"},
+                {"d": (new TimeZone("Europe/Prague")).date("2026-07-01T12:30:00"),
+                    "txt": "2026-07-01T12:30:00.0000000+02:00"},
+                {"d": (new TimeZone("America/New_York")).date("2026-01-01T12:30:00.5"),
+                    "txt": "2026-01-01T12:30:00.5000000-05:00"},
+                {"d": 2026-07-01T12:30:00+05:30, "txt": "2026-07-01T12:30:00.0000000+05:30"},
+                {"d": 2026-07-01T12:30:00-03:30, "txt": "2026-07-01T12:30:00.0000000-03:30"},
+                {"d": 2026-07-01T12:30:00-00:30, "txt": "2026-07-01T12:30:00.0000000-00:30"},
+                # the server has no such offset
+                {"d": (new TimeZone("Europe/Prague")).date("1850-01-02T00:57:44"),
+                    "txt": "1850-01-02T00:00:00.0000000+00:00"},
+                {"d": 0001-01-01T00:00:00Z, "txt": "0001-01-01T00:00:00.0000000+00:00"},
+                {"d": 9999-12-31T23:59:59.999999Z, "txt": "9999-12-31T23:59:59.9999990+00:00"},
+            ) {
+                hash<auto> b = {"type": "datetimeoffset", "value": i.d};
+                hash<auto> row = ds.selectRow("select cast(%v as datetimeoffset) as v, "
+                    "convert(varchar(40), cast(%v as datetimeoffset), 126) as txt, "
+                    "(select count(1) from (select cast(%v as datetimeoffset) as c) t where t.c = %v) as found", b, b,
+                    b, b);
+                assertEq(i.d, row.v, sprintf("%s bound %y", zone, i.d));
+                # style 126 leaves out a fraction of zero
+                assertEq(replace(i.txt, ".0000000", ""), row.txt, sprintf("%s bound %y text", zone, i.d));
+                assertEq(1, row.found, sprintf("%s bound %y found", zone, i.d));
+            }
+            # a date without a type is a local time of the server without an offset, which the server takes as UTC
+            assertEq("2026-07-01T14:30:00+00:00", ds.selectRow("select convert(varchar(40), "
+                "cast(%v as datetimeoffset), 126) as txt", 2026-07-01T12:30:00Z).txt, zone + " implicit bind");
+            # the type without an offset is not changed
+            assertEq(2026-07-01T12:30:00.250+02:00, ds.selectRow("select cast('2026-07-01T12:30:00.250' as "
+                "datetime2) as v").v, zone + " datetime2");
+        }
+    }
+
+    #! qore#10360: dates before 1900, and the text of a refused date
+    testDateRange() {
+        Datasource ds = getDs("timezone=Europe/Prague");
+        on_exit ds.close();
+        TimeZone z("Europe/Prague");
+        foreach string txt in (("0001-01-02", "1753-01-01", "1850-01-02", "1899-12-31", "1900-01-01", "1969-12-31",
+            "2040-07-01", "9999-12-31")) {
+            assertEq(z.date(txt), ds.selectRow("select cast('" + txt + "' as date) as v").v, "date " + txt);
+        }
+        assertThrows("TDS-DATE-ERROR", "date passed: 1700-02-03", sub () {
+            ds.selectRow("select %v as v", 1700-02-03);
+        });
+        assertThrows("TDS-DATE-ERROR", "date passed: 10000-02-03", sub () {
+            ds.selectRow("select %v as v", (new TimeZone("UTC")).date("9999-12-31") + 34D);
+        });
+    }
+
+    #! returns the explicit bind types for dates
+    private list<string> getBindTypes() {
+        # the type "datetimeoffset" is supported only by the freetds driver
+        return connstr =~ /^freetds:/ ? ("date", "datetimeoffset") : ("date",);
+    }
+
+    #! skips the test case if FreeTDS cannot tell the type datetimeoffset
+    private checkDateTimeOffsetSupport() {
+        Datasource ds = getDs();
+        on_exit ds.close();
+        string version = ds.getClientVersion().toString();
+        *list<*string> l = (version =~ x/v([0-9]+)\.([0-9]+)\.([0-9]+)/);
+        if (l && l[0].toInt() * 10000 + l[1].toInt() * 100 + l[2].toInt() < 10410) {
+            testSkip("FreeTDS before 1.4.10 does not tell datetimeoffset from datetime2: " + version);
+        }
     }
 
     testTdsVersionOption() {

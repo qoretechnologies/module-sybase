@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "connection.h"
+#include "conversions.h"
 #include "encoding_helpers.h"
 
 static constexpr int64 QORE_FREETDS_STREAM_REPORT_BYTES = 65536;
@@ -70,7 +71,7 @@ static bool qoreSybaseGetBulkType(const std::string& type_name, QoreSybaseBulkTy
     } else if (type_name == "bit") {
         type = QoreSybaseBulkType::Boolean;
     } else if (type_name == "date" || type_name == "datetime" || type_name == "datetime2"
-        || type_name == "smalldatetime" || type_name == "time") {
+        || type_name == "smalldatetime" || type_name == "time" || type_name == "datetimeoffset") {
         type = QoreSybaseBulkType::DateTime;
     } else {
         return false;
@@ -565,8 +566,12 @@ int QoreSybaseBulkLoadState::serialize(QoreValue value, const QoreSybaseBulkColu
                         "relative date/time values are not supported by native FreeTDS bulk loading");
                     return -1;
                 }
+                // a datetimeoffset column takes the instant in UTC, and every other type takes the local time in the
+                // time zone of the server (qore#10363)
+                bool is_instant = column.type_name == "datetimeoffset";
+                const AbstractQoreZoneInfo* tz = is_instant ? nullptr : conn.getTZ();
                 qore_tm info;
-                date->getInfo(conn.getTZ(), info);
+                date->getInfo(tz, info);
                 if (info.year < 1 || info.year > 9999) {
                     xsink->raiseException("DBI:FREETDS:BULK-LOAD-ERROR",
                         "native FreeTDS bulk-load date/time values must have a year from 1 through 9999; got %d",
@@ -585,11 +590,17 @@ int QoreSybaseBulkLoadState::serialize(QoreValue value, const QoreSybaseBulkColu
                         info.year);
                     return -1;
                 }
+                if (is_instant || column.type_name == "date" || column.type_name == "datetime2") {
+                    // FreeTDS converts a text with a year before 1753 to a date in another year (qore#10363)
+                    CS_BIGDATETIME bdt = ss::Conversions::DateTime_to_BIGDATETIME(*date, tz);
+                    const unsigned char* begin = reinterpret_cast<const unsigned char*>(&bdt);
+                    cell.data.assign(begin, begin + sizeof(bdt));
+                    cell.format.datatype = CS_BIGDATETIME_TYPE;
+                    break;
+                }
                 char buffer[32];
                 int count;
-                if (column.type_name == "date") {
-                    count = snprintf(buffer, sizeof(buffer), "%04d-%02d-%02d", info.year, info.month, info.day);
-                } else if (column.type_name == "time") {
+                if (column.type_name == "time") {
                     count = snprintf(buffer, sizeof(buffer), "%02d:%02d:%02d.%06d",
                         info.hour, info.minute, info.second, info.us);
                 } else {

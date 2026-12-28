@@ -45,6 +45,26 @@
     |\c Type::Date|\c CS_DATETIME_TYPE|milliseconds are rounded to 1/300 second values
     |\c Type::Binary|\c CS_BINARY_TYPE|direct conversion
 
+    @section sybase_explicit_date_binds Explicit Binds for Dates
+
+    A date is bound as a \c DATETIME value by default, which works for all date/time columns but has a resolution of
+    1/300th of a second and no UTC offset.  A hash with the keys \c type and \c value binds a date in another way:
+
+    |!\c type|!Bound As|!Use
+    |\c "date"|text with the local time of the server's time zone and up to six digits after the second|\c DATETIME2 and \c BIGDATETIME columns; the server refuses it for a \c DATETIME column if the date has microseconds
+    |\c "datetimeoffset"|text with the date's own local time, six digits after the second and its UTC offset|\c DATETIMEOFFSET columns of a Microsoft SQL Server; only the \c freetds driver supports it
+
+    If \c value is \c NOTHING or \c NULL, an SQL \c NULL is bound.
+    @code{.py}
+ds.exec("insert into events (id, created) values (%v, %v)", id, {"type": "datetimeoffset", "value": now_us()});
+    @endcode
+
+    @note a date that is bound without a type for a \c DATETIMEOFFSET column is written as a local time of the server's
+    time zone, and the server gives it the offset <tt>+00:00</tt>; this is another instant unless the server's time zone is
+    UTC, also when it is compared with such a column.  Use the type \c "datetimeoffset" for these columns.
+
+    A date with an offset that the server does not have (more than 14 hours, or with seconds) is written in UTC.
+
     @section sybase_to_qore Database to Qore Type Mappings
     |!Data Type|!Qore Type|!Driver|!Notes
     |\c TINYINT|@ref Qore::Type::Int|both|direct conversion
@@ -59,6 +79,7 @@
     |\c DATETIME|@ref Qore::Type::Date|both|1/300 second values are converted and rounded to the nearest microsecond
     |\c SMALLDATETIME|@ref Qore::Type::Date|both|direct conversion
     |\c DATE|@ref Qore::Type::Date|both|direct conversion
+    |\c DATETIMEOFFSET|@ref Qore::Type::Date|freetds|the instant in the column, shown in the server's time zone; the UTC offset in the column is not returned, and values are truncated to microseconds; see @ref sybase_datetimeoffset
     |\c TIME|@ref Qore::Type::Date|sybase|Date portion is set to '1970-01-01'; 1/300 second values are converted and rounded to the nearest microsecond
     |\c TIME|@ref Qore::Type::Date|freetds|currently returned as a string with MS SQL Server DBs
     |\c CHAR|@ref Qore::Type::String|both|trailing blanks are removed
@@ -70,4 +91,12 @@
     |\c BINARY|@ref Qore::Type::Binary|both|direct conversion
     |\c VARBINARY|@ref Qore::Type::Binary|both|direct conversion
     |\c IMAGE|@ref Qore::Type::Binary|both|direct conversion
+
+    @subsection sybase_datetimeoffset DATETIMEOFFSET Values
+
+    FreeTDS 1.4.10 tells the driver which columns have the type \c DATETIMEOFFSET; FreeTDS 1.3.17 does not.  With a
+    FreeTDS version that does not, and for a column of an alias type made with \c "CREATE TYPE" with any version, the
+    driver cannot tell these values from \c DATETIME2 values, and the UTC time in the column is returned as if it were
+    a local time of the server's time zone.  Convert the column in the query in this case, for example to \c DATETIME2
+    in the server's time zone, or cast a column of an alias type to \c DATETIMEOFFSET.
 */

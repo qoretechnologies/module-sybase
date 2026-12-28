@@ -36,19 +36,29 @@
 namespace ss {
 class Conversions {
 public:
-    DLLLOCAL static int DateTime_to_DATETIME(const DateTime* dt, CS_DATETIME& out, ExceptionSink* xsink);
+    DLLLOCAL static int DateTime_to_DATETIME(const DateTime* dt, CS_DATETIME& out, const AbstractQoreZoneInfo* tz,
+        ExceptionSink* xsink);
 
-    DLLLOCAL static DateTimeNode *TIME_to_DateTime(CS_DATETIME &dt, const AbstractQoreZoneInfo *tz = nullptr);
+    //! writes an absolute date as text with its UTC offset, as the server takes it for a datetimeoffset value
+    DLLLOCAL static void DateTime_to_offset_text(const DateTime& dt, QoreString& str);
 
-    DLLLOCAL static DateTimeNode* DATETIME_to_DateTime(CS_DATETIME& dt, const AbstractQoreZoneInfo *tz = nullptr);
+    DLLLOCAL static DateTimeNode *TIME_to_DateTime(CS_DATETIME &dt, const AbstractQoreZoneInfo *tz);
 
-    DLLLOCAL static DateTimeNode* DATETIME4_to_DateTime(CS_DATETIME4& dt);
+    DLLLOCAL static DateTimeNode* DATETIME_to_DateTime(CS_DATETIME& dt, const AbstractQoreZoneInfo *tz);
+
+    DLLLOCAL static DateTimeNode* DATETIME4_to_DateTime(CS_DATETIME4& dt, const AbstractQoreZoneInfo* tz);
 
     DLLLOCAL static DateTimeNode* BIGDATETIME_to_DateTime(uint64_t dt, const AbstractQoreZoneInfo *tz = nullptr);
 
+    //! returns the date for a value in UTC, shown in the given time zone
+    DLLLOCAL static DateTimeNode* BIGDATETIME_UTC_to_DateTime(uint64_t dt, const AbstractQoreZoneInfo* tz = nullptr);
+
+    //! returns the local time of the date in the given time zone for CS_BIGDATETIME; no time zone means UTC
+    DLLLOCAL static uint64_t DateTime_to_BIGDATETIME(const DateTime& dt, const AbstractQoreZoneInfo* tz);
+
     DLLLOCAL static DateTimeNode* BIGTIME_to_DateTime(uint64_t dt, const AbstractQoreZoneInfo *tz = nullptr);
 
-    DLLLOCAL static DateTimeNode* DATE_to_DateTime(unsigned dt, const AbstractQoreZoneInfo *tz = nullptr);
+    DLLLOCAL static DateTimeNode* DATE_to_DateTime(int32_t dt, const AbstractQoreZoneInfo *tz = nullptr);
 };
 } // namespace ss
 

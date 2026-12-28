@@ -3,7 +3,6 @@ has different behavior to native CT library:
 
 * MONEY and MONEY4 conversions into double
   incorrectly round the float number.
-  See conversions_tests.cc.
 
 * cs_locale(CS_SYB_CHARSET) returns empty string
   as the default encoding (CT library returns "utf8").
