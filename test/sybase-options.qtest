@@ -20,6 +20,7 @@ public class OptionsTest inherits QUnit::Test {
         addTestCase("numeric-numbers option", \testNumericNumbers());
         addTestCase("timezone option", \testTimezoneOption());
         addTestCase("local times of the server's time zone", \testServerTimeZone());
+        addTestCase("explicit date binds", \testExplicitDateBind());
         addTestCase("tds-version option", \testTdsVersionOption());
         addTestCase("tds-version setOption", \testTdsVersionSetOption());
         addTestCase("tds-version invalid value", \testTdsVersionInvalid());
@@ -178,6 +179,41 @@ public class OptionsTest inherits QUnit::Test {
                 assertEq(i.back ?? i.d, row.dt, sprintf("%s bound %y", zone, i.d));
             }
         }
+    }
+
+    #! qore#10360: an explicit bind is one parameter like any other
+    testExplicitDateBind() {
+        Datasource ds = getDs("timezone=Europe/Prague");
+        on_exit ds.close();
+        date d = 2026-07-01T12:30:00.250123Z;
+        foreach string type in (getBindTypes()) {
+            hash<auto> row = ds.selectRow("select %v as a, %v as b, %v as c, %v as d", 1, {"type": type, "value": d},
+                "x", 2);
+            assertEq({"a": 1, "c": "x", "d": 2}, row{"a", "c", "d"}, type + " parameters around an explicit bind");
+            row = ds.selectRow("select %v as a, %v as b, %v as c", {"type": type, "value": d},
+                {"type": type, "value": d}, 3);
+            assertEq(row.a, row.b, type + " two explicit binds");
+            assertEq(3, row.c, type + " parameter after two explicit binds");
+            foreach auto v in ((NULL, NOTHING)) {
+                row = ds.selectRow("select %v as a, %v as b, case when %v is null then 1 else 0 end as c",
+                    {"type": type, "value": v}, 4, {"type": type, "value": v});
+                assertEq({"a": NULL, "b": 4, "c": 1}, row, sprintf("%s value %y", type, v));
+            }
+            assertThrows("TDS-BIND-ERROR", "expecting type 'date'", sub () {
+                ds.selectRow("select %v as a", {"type": type, "value": "2026-07-01"});
+            });
+        }
+        # the time is a local time of the server's time zone
+        assertEq("2026-07-01T14:30:00.250123", ds.selectRow("select %v as a", {"type": "date", "value": d}).a,
+            "date text");
+        assertThrows("TDS-BIND-ERROR", "unknown explicit bind type", sub () {
+            ds.selectRow("select %v as a", {"type": "other", "value": d});
+        });
+    }
+
+    #! returns the explicit bind types for dates
+    private list<string> getBindTypes() {
+        return ("date",);
     }
 
     testTdsVersionOption() {

@@ -602,7 +602,8 @@ void command::set_params(sybase_query &query, const QoreListNode* args, Exceptio
 
         CS_RETCODE err = CS_FAIL;
 
-        if (val.isNullOrNothing()) {
+        // binds an SQL NULL value; returns 0 for OK, -1 for error (an exception is raised)
+        auto bind_null = [&]() -> int {
 #ifdef FREETDS
             // it seems to be necessary to specify a type like
             // this to get a null value to be bound with freetds
@@ -615,6 +616,13 @@ void command::set_params(sybase_query &query, const QoreListNode* args, Exceptio
             if (err != CS_SUCCEED) {
                 m_conn.do_exception(xsink, "TDS-EXEC-ERROR",
                     "ct_param() for 'null' failed for parameter %u with error %d", i, (int)err);
+                return -1;
+            }
+            return 0;
+        };
+
+        if (val.isNullOrNothing()) {
+            if (bind_null()) {
                 return;
             }
             continue;
@@ -736,10 +744,16 @@ void command::set_params(sybase_query &query, const QoreListNode* args, Exceptio
             case NT_HASH: {
                 const QoreHashNode* h = val.get<const QoreHashNode>();
                 QoreValue t = h->getKeyValue("type");
-                QoreValue v = h->getKeyValue("value");
+                QoreValue v = h->getKeyValue("value").resolveIndirect();
                 if (t && t.getType() == NT_STRING) {
                     QoreStringValueHelper str(t);
                     if (!strcmp(str->c_str(), "date")) {
+                        if (v.isNullOrNothing()) {
+                            if (bind_null()) {
+                                return;
+                            }
+                            continue;
+                        }
                         if (v.getType() != NT_DATE) {
                             m_conn.do_exception(xsink, "TDS-BIND-ERROR", "expecting type 'date' for bind type '%s'; "
                                 "got type '%s' instead", str->c_str(), v.getFullTypeName());
@@ -761,7 +775,7 @@ void command::set_params(sybase_query &query, const QoreListNode* args, Exceptio
                         int slen = str.strlen();
                         datafmt.maxlength = slen;
                         err = ct_param(m_cmd, &datafmt, (CS_VOID*)str.c_str(), slen, 0);
-                        return;
+                        break;
                     }
                     m_conn.do_exception(xsink, "TDS-BIND-ERROR", "unknown explicit bind type '%s'", str->c_str());
                     return;

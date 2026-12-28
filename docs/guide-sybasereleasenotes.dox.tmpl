@@ -18,6 +18,8 @@
       (see @ref sybase_timezoneguide; <a href="https://github.com/qoretechnologies/qore/issues/10350">issue 10350</a>)
     - dates before 1970 with a time of day, and times that are rounded up to the end of a day, are bound with a valid
       time of day (<a href="https://github.com/qoretechnologies/qore/issues/10350">issue 10350</a>)
+    - parameters after an explicit date bind are not lost anymore, and an explicit date bind takes \c NULL
+      (<a href="https://github.com/qoretechnologies/qore/issues/10360">issue 10360</a>)
 
     @section sybase_1_5 sybase Driver Version 1.5
     - A lost commit reply now sets \c arg.commit_outcome_unknown on the exception (see @ref sybasetrans).
