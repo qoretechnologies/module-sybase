@@ -77,6 +77,28 @@ DateTimeNode* Conversions::BIGDATETIME_to_DateTime(uint64_t dt, const AbstractQo
     return DateTimeNode::makeAbsoluteLocal(tz, secs, us);
 }
 
+DateTimeNode* Conversions::BIGDATETIME_UTC_to_DateTime(uint64_t dt, const AbstractQoreZoneInfo* tz) {
+    // the value is an instant, given in the time zone of the server
+    return DateTimeNode::makeAbsolute(tz, (int64)(dt / 1000000) + YEAR_ZERO_SECS, (int)(dt % 1000000));
+}
+
+void Conversions::DateTime_to_offset_text(const DateTime& dt, QoreString& str) {
+    qore_tm info;
+    dt.getInfo(info);
+    // the server has offsets of whole minutes up to 14 hours; a date with another one is written in UTC
+    if ((info.utc_secs_east % 60) || info.utc_secs_east > 14 * 3600 || info.utc_secs_east < -14 * 3600) {
+        dt.getInfo(nullptr, info);
+    }
+    int offset = info.utc_secs_east / 60;
+    char sign = '+';
+    if (offset < 0) {
+        sign = '-';
+        offset = -offset;
+    }
+    str.sprintf("%04d-%02d-%02dT%02d:%02d:%02d.%06d%c%02d:%02d", info.year, info.month, info.day, info.hour,
+        info.minute, info.second, info.us, sign, offset / 60, offset % 60);
+}
+
 DateTimeNode* Conversions::BIGTIME_to_DateTime(uint64_t dt, const AbstractQoreZoneInfo* tz) {
     // get seconds
     uint64_t secs = dt / 1000000;
@@ -86,8 +108,9 @@ DateTimeNode* Conversions::BIGTIME_to_DateTime(uint64_t dt, const AbstractQoreZo
     return DateTimeNode::makeAbsoluteLocal(tz, secs, us);
 }
 
-DateTimeNode* Conversions::DATE_to_DateTime(unsigned dt, const AbstractQoreZoneInfo* tz) {
-    int64 secs = dt * 60 * 60 * 24 - SYB_SECS_TO_EPOCH;
+DateTimeNode* Conversions::DATE_to_DateTime(int32_t dt, const AbstractQoreZoneInfo* tz) {
+    // the number of days is negative before 1900
+    int64 secs = dt * 86400ll - SYB_SECS_TO_EPOCH;
     return DateTimeNode::makeAbsoluteLocal(tz, secs, 0);
 }
 
@@ -97,14 +120,14 @@ static constexpr int64 SYB_MAX_EPOCH = 253402300799ll;
 static int check_epoch(int64 secs, const DateTime &dt, ExceptionSink *xsink) {
     if (secs > SYB_MAX_EPOCH) {
         QoreStringNode *desc = new QoreStringNode("maximum sybase datetime value is 9999-12-31, date passed: ");
-        dt.format(*desc, "YYYY-DD-MM");
+        dt.format(*desc, "YYYY-MM-DD");
         xsink->raiseException("TDS-DATE-ERROR", desc);
         return -1;
     }
     // 1753-01-01 00:00:00 has an eopch offset of: -6847804800 seconds
     if (secs < -6847804800ll) {
         QoreStringNode *desc = new QoreStringNode("minumum sybase datetime value is 1753-01-01, date passed: ");
-        dt.format(*desc, "YYYY-DD-MM");
+        dt.format(*desc, "YYYY-MM-DD");
         xsink->raiseException("TDS-DATE-ERROR", desc);
         return -1;
     }

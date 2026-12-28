@@ -18,8 +18,17 @@
       (see @ref sybase_timezoneguide; <a href="https://github.com/qoretechnologies/qore/issues/10350">issue 10350</a>)
     - dates before 1970 with a time of day, and times that are rounded up to the end of a day, are bound with a valid
       time of day (<a href="https://github.com/qoretechnologies/qore/issues/10350">issue 10350</a>)
+    - \c datetimeoffset values of a Microsoft SQL Server are read as the instant in the column, and can be written as
+      one with the new explicit bind type \c "datetimeoffset". They were read as the UTC time in the server's time
+      zone. A date that is bound without a type for such a column is a local time of the server's time zone with the
+      offset <tt>+00:00</tt> now; before, it was a local time of the date's own time zone with this offset, which was
+      right only for dates in UTC. Programs that write to or compare with such columns must use the explicit bind, and
+      values that were written from dates in other time zones may have to be corrected (see @ref
+      sybase_explicit_date_binds; <a href="https://github.com/qoretechnologies/qore/issues/10360">issue 10360</a>)
     - parameters after an explicit date bind are not lost anymore, and an explicit date bind takes \c NULL
       (<a href="https://github.com/qoretechnologies/qore/issues/10360">issue 10360</a>)
+    - \c date values before 1900 are read correctly, and the error for a date out of range gives the date as
+      year, month and day (<a href="https://github.com/qoretechnologies/qore/issues/10360">issue 10360</a>)
 
     @section sybase_1_5 sybase Driver Version 1.5
     - A lost commit reply now sets \c arg.commit_outcome_unknown on the exception (see @ref sybasetrans).

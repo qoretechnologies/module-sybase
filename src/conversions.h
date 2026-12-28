@@ -39,6 +39,9 @@ public:
     DLLLOCAL static int DateTime_to_DATETIME(const DateTime* dt, CS_DATETIME& out, const AbstractQoreZoneInfo* tz,
         ExceptionSink* xsink);
 
+    //! writes an absolute date as text with its UTC offset, as the server takes it for a datetimeoffset value
+    DLLLOCAL static void DateTime_to_offset_text(const DateTime& dt, QoreString& str);
+
     DLLLOCAL static DateTimeNode *TIME_to_DateTime(CS_DATETIME &dt, const AbstractQoreZoneInfo *tz);
 
     DLLLOCAL static DateTimeNode* DATETIME_to_DateTime(CS_DATETIME& dt, const AbstractQoreZoneInfo *tz);
@@ -47,9 +50,12 @@ public:
 
     DLLLOCAL static DateTimeNode* BIGDATETIME_to_DateTime(uint64_t dt, const AbstractQoreZoneInfo *tz = nullptr);
 
+    //! returns the date for a value in UTC, shown in the given time zone
+    DLLLOCAL static DateTimeNode* BIGDATETIME_UTC_to_DateTime(uint64_t dt, const AbstractQoreZoneInfo* tz = nullptr);
+
     DLLLOCAL static DateTimeNode* BIGTIME_to_DateTime(uint64_t dt, const AbstractQoreZoneInfo *tz = nullptr);
 
-    DLLLOCAL static DateTimeNode* DATE_to_DateTime(unsigned dt, const AbstractQoreZoneInfo *tz = nullptr);
+    DLLLOCAL static DateTimeNode* DATE_to_DateTime(int32_t dt, const AbstractQoreZoneInfo *tz = nullptr);
 };
 } // namespace ss
 
