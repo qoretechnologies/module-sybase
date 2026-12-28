@@ -53,6 +53,9 @@ public:
     //! returns the date for a value in UTC, shown in the given time zone
     DLLLOCAL static DateTimeNode* BIGDATETIME_UTC_to_DateTime(uint64_t dt, const AbstractQoreZoneInfo* tz = nullptr);
 
+    //! returns the local time of the date in the given time zone for CS_BIGDATETIME; no time zone means UTC
+    DLLLOCAL static uint64_t DateTime_to_BIGDATETIME(const DateTime& dt, const AbstractQoreZoneInfo* tz);
+
     DLLLOCAL static DateTimeNode* BIGTIME_to_DateTime(uint64_t dt, const AbstractQoreZoneInfo *tz = nullptr);
 
     DLLLOCAL static DateTimeNode* DATE_to_DateTime(int32_t dt, const AbstractQoreZoneInfo *tz = nullptr);

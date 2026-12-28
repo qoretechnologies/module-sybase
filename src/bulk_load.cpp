@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "connection.h"
+#include "conversions.h"
 #include "encoding_helpers.h"
 
 static constexpr int64 QORE_FREETDS_STREAM_REPORT_BYTES = 65536;
@@ -585,11 +586,17 @@ int QoreSybaseBulkLoadState::serialize(QoreValue value, const QoreSybaseBulkColu
                         info.year);
                     return -1;
                 }
+                if (column.type_name == "date" || column.type_name == "datetime2") {
+                    // FreeTDS converts a text with a year before 1753 to a date in another year (qore#10363)
+                    CS_BIGDATETIME bdt = ss::Conversions::DateTime_to_BIGDATETIME(*date, conn.getTZ());
+                    const unsigned char* begin = reinterpret_cast<const unsigned char*>(&bdt);
+                    cell.data.assign(begin, begin + sizeof(bdt));
+                    cell.format.datatype = CS_BIGDATETIME_TYPE;
+                    break;
+                }
                 char buffer[32];
                 int count;
-                if (column.type_name == "date") {
-                    count = snprintf(buffer, sizeof(buffer), "%04d-%02d-%02d", info.year, info.month, info.day);
-                } else if (column.type_name == "time") {
+                if (column.type_name == "time") {
                     count = snprintf(buffer, sizeof(buffer), "%02d:%02d:%02d.%06d",
                         info.hour, info.minute, info.second, info.us);
                 } else {

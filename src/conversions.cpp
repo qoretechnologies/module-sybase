@@ -99,6 +99,12 @@ void Conversions::DateTime_to_offset_text(const DateTime& dt, QoreString& str) {
         info.minute, info.second, info.us, sign, offset / 60, offset % 60);
 }
 
+uint64_t Conversions::DateTime_to_BIGDATETIME(const DateTime& dt, const AbstractQoreZoneInfo* tz) {
+    qore_tm info;
+    dt.getInfo(tz, info);
+    return (uint64_t)(dt.getEpochSecondsUTC() + info.utc_secs_east - YEAR_ZERO_SECS) * 1000000 + info.us;
+}
+
 DateTimeNode* Conversions::BIGTIME_to_DateTime(uint64_t dt, const AbstractQoreZoneInfo* tz) {
     // get seconds
     uint64_t secs = dt / 1000000;

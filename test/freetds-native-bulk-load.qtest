@@ -69,6 +69,7 @@ public class FreetdsNativeBulkLoadTest inherits QUnit::Test {
 
         addTestCase("native capability and scalar rows", \capabilityAndScalarTest());
         addTestCase("native FreeTDS supported types", \supportedTypesTest());
+        addTestCase("native date range", \dateRangeTest());
         addTestCase("BulkSqlUtil native FreeTDS BCP", \nativeBulkSqlUtilTest());
         addTestCase("native abort preserves prior transaction work", \savepointAbortTest());
         addTestCase("commit is refused while a native load is active", \activeCommitTest());
@@ -254,6 +255,44 @@ public class FreetdsNativeBulkLoadTest inherits QUnit::Test {
         assertEq(123456, temporal.time_us);
         assertEq(2026, temporal.datetime_year);
         assertEq(2026, temporal.small_datetime_year);
+        ds.rollback();
+    }
+
+    #! qore#10363: every year from 1 to 9999 is stored as given, with the local time of the server's time zone
+    dateRangeTest() {
+        Datasource ds = setupTable();
+        on_exit dropTables(ds);
+        ds.execRaw(sprintf("create table %s (id int not null, date_col date null, dt2_col datetime2(6) null, "
+            "dt0_col datetime2(0) null)", TypedTableName));
+        ds.commit();
+        list<string> l = ("0001-01-01T00:00:00.000000", "0049-06-15T12:30:00.250000", "0099-06-15T12:30:00.250000",
+            "0999-12-31T23:59:59.000001", "1582-10-15T12:30:00.250000", "1752-12-31T23:59:59.999999",
+            "1753-01-01T00:00:00.000000", "1899-12-31T23:59:59.500000", "1900-01-01T00:00:00.000000",
+            "1969-12-31T23:59:59.500000", "2026-07-01T12:30:00.123456", "9999-12-31T23:59:59.000000");
+        TimeZone tz(ds.getOption("timezone"));
+        assertTrue(ds.bulkLoadBegin(TypedTableName, ("id", "date_col", "dt2_col", "dt0_col"), NOTHING));
+        # the date in another time zone is the same instant
+        list<date> dates = map tz.date($1), l;
+        dates = map $# % 2 ? $1 : (new TimeZone("UTC")).date($1), dates;
+        ds.bulkLoadRows({
+            "id": (map $#, l),
+            "date_col": dates,
+            "dt2_col": dates,
+            "dt0_col": NOTHING,
+        });
+        ds.bulkLoadRows({"id": 100, "date_col": NOTHING, "dt2_col": NOTHING,
+            "dt0_col": tz.date("2026-07-01T12:30:00.500000")});
+        ds.bulkLoadEnd(True);
+        hash<auto> rows = ds.select(sprintf("select convert(varchar(10), date_col, 23) d, "
+            "convert(varchar(26), dt2_col, 126) t from %s where id < 100 order by id", TypedTableName));
+        foreach string str in (l) {
+            assertEq(substr(str, 0, 10), rows.d[$#], "date " + str);
+            # style 126 leaves out a fraction of zero
+            assertEq(replace(str, ".000000", ""), rows.t[$#], "datetime2 " + str);
+        }
+        hash<auto> row = ds.selectRow(sprintf("select date_col, dt2_col, convert(varchar(30), dt0_col, 126) t "
+            "from %s where id = 100", TypedTableName));
+        assertEq({"date_col": NULL, "dt2_col": NULL, "t": "2026-07-01T12:30:01"}, row);
         ds.rollback();
     }
 

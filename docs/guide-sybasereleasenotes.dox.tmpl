@@ -29,6 +29,10 @@
       (<a href="https://github.com/qoretechnologies/qore/issues/10360">issue 10360</a>)
     - \c date values before 1900 are read correctly, and the error for a date out of range gives the date as
       year, month and day (<a href="https://github.com/qoretechnologies/qore/issues/10360">issue 10360</a>)
+    - a native bulk load of the \c freetds driver stores dates before 1753 in \c DATE and \c DATETIME2 columns
+      correctly. They were stored in another year without an error: 0001-01-01 as 2001-01-01, and years from 100 to
+      1752 as 1900, so such values may have to be corrected (see @ref freetds_native_bulk_eligibility;
+      <a href="https://github.com/qoretechnologies/qore/issues/10363">issue 10363</a>)
 
     @section sybase_1_5 sybase Driver Version 1.5
     - A lost commit reply now sets \c arg.commit_outcome_unknown on the exception (see @ref sybasetrans).
