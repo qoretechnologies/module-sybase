@@ -71,7 +71,7 @@ static bool qoreSybaseGetBulkType(const std::string& type_name, QoreSybaseBulkTy
     } else if (type_name == "bit") {
         type = QoreSybaseBulkType::Boolean;
     } else if (type_name == "date" || type_name == "datetime" || type_name == "datetime2"
-        || type_name == "smalldatetime" || type_name == "time") {
+        || type_name == "smalldatetime" || type_name == "time" || type_name == "datetimeoffset") {
         type = QoreSybaseBulkType::DateTime;
     } else {
         return false;
@@ -566,8 +566,12 @@ int QoreSybaseBulkLoadState::serialize(QoreValue value, const QoreSybaseBulkColu
                         "relative date/time values are not supported by native FreeTDS bulk loading");
                     return -1;
                 }
+                // a datetimeoffset column takes the instant in UTC, and every other type takes the local time in the
+                // time zone of the server (qore#10363)
+                bool is_instant = column.type_name == "datetimeoffset";
+                const AbstractQoreZoneInfo* tz = is_instant ? nullptr : conn.getTZ();
                 qore_tm info;
-                date->getInfo(conn.getTZ(), info);
+                date->getInfo(tz, info);
                 if (info.year < 1 || info.year > 9999) {
                     xsink->raiseException("DBI:FREETDS:BULK-LOAD-ERROR",
                         "native FreeTDS bulk-load date/time values must have a year from 1 through 9999; got %d",
@@ -586,9 +590,9 @@ int QoreSybaseBulkLoadState::serialize(QoreValue value, const QoreSybaseBulkColu
                         info.year);
                     return -1;
                 }
-                if (column.type_name == "date" || column.type_name == "datetime2") {
+                if (is_instant || column.type_name == "date" || column.type_name == "datetime2") {
                     // FreeTDS converts a text with a year before 1753 to a date in another year (qore#10363)
-                    CS_BIGDATETIME bdt = ss::Conversions::DateTime_to_BIGDATETIME(*date, conn.getTZ());
+                    CS_BIGDATETIME bdt = ss::Conversions::DateTime_to_BIGDATETIME(*date, tz);
                     const unsigned char* begin = reinterpret_cast<const unsigned char*>(&bdt);
                     cell.data.assign(begin, begin + sizeof(bdt));
                     cell.format.datatype = CS_BIGDATETIME_TYPE;

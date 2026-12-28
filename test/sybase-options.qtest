@@ -204,6 +204,9 @@ public class OptionsTest inherits QUnit::Test {
             assertThrows("TDS-BIND-ERROR", "expecting type 'date'", sub () {
                 ds.selectRow("select %v as a", {"type": type, "value": "2026-07-01"});
             });
+            assertThrows("TDS-BIND-ERROR", "relative", sub () {
+                ds.selectRow("select %v as a", {"type": type, "value": 2D});
+            });
         }
         # the time is a local time of the server's time zone
         assertEq("2026-07-01T14:30:00.250123", ds.selectRow("select %v as a", {"type": "date", "value": d}).a,
@@ -270,9 +273,6 @@ public class OptionsTest inherits QUnit::Test {
                 assertEq(replace(i.txt, ".0000000", ""), row.txt, sprintf("%s bound %y text", zone, i.d));
                 assertEq(1, row.found, sprintf("%s bound %y found", zone, i.d));
             }
-            assertThrows("TDS-BIND-ERROR", "relative", sub () {
-                ds.selectRow("select %v as a", {"type": "datetimeoffset", "value": 2D});
-            });
             # a date without a type is a local time of the server without an offset, which the server takes as UTC
             assertEq("2026-07-01T14:30:00+00:00", ds.selectRow("select convert(varchar(40), "
                 "cast(%v as datetimeoffset), 126) as txt", 2026-07-01T12:30:00Z).txt, zone + " implicit bind");
@@ -301,7 +301,8 @@ public class OptionsTest inherits QUnit::Test {
 
     #! returns the explicit bind types for dates
     private list<string> getBindTypes() {
-        return ("date", "datetimeoffset");
+        # the type "datetimeoffset" is supported only by the freetds driver
+        return connstr =~ /^freetds:/ ? ("date", "datetimeoffset") : ("date",);
     }
 
     #! skips the test case if FreeTDS cannot tell the type datetimeoffset

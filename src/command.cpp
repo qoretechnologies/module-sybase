@@ -775,12 +775,12 @@ void command::set_params(sybase_query &query, const QoreListNode* args, Exceptio
                         }
                         const DateTimeNode* date = v.get<const DateTimeNode>();
                         QoreString text;
+                        if (date->isRelative()) {
+                            m_conn.do_exception(xsink, "TDS-BIND-ERROR", "expecting an absolute date for bind "
+                                "type '%s'; got a relative date instead", str->c_str());
+                            return;
+                        }
                         if (with_offset) {
-                            if (date->isRelative()) {
-                                m_conn.do_exception(xsink, "TDS-BIND-ERROR", "expecting an absolute date for bind "
-                                    "type '%s'; got a relative date instead", str->c_str());
-                                return;
-                            }
                             ss::Conversions::DateTime_to_offset_text(*date, text);
                         } else {
                             // NOTE: cannot bind by CS_BIGDATETIME_TYPE

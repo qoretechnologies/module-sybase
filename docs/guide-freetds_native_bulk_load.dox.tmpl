@@ -47,10 +47,15 @@ op.endStream();
     |\c DECIMAL, \c NUMERIC, \c MONEY, \c SMALLMONEY|@ref Qore::Type::Int or @ref Qore::Type::Number
     |\c FLOAT, \c REAL|@ref Qore::Type::Int, @ref Qore::Type::Float, or @ref Qore::Type::Number
     |\c BIT|@ref Qore::Type::Boolean
-    |\c DATE, \c TIME, \c DATETIME, \c DATETIME2, \c SMALLDATETIME|absolute @ref Qore::Type::Date
+    |\c DATE, \c TIME, \c DATETIME, \c DATETIME2, \c SMALLDATETIME|absolute @ref Qore::Type::Date; the local time in \
+        the server's time zone is stored
+    |\c DATETIMEOFFSET|absolute @ref Qore::Type::Date; the instant is stored in UTC, with the offset <tt>+00:00</tt>
 
     Other destination or Qore types cause automatic fallback during eligibility checks or a native-load exception
     before the invalid row is sent.  Non-finite floating-point values and relative dates are rejected.
+
+    @note an ordinary insert, also the one that \c "auto" falls back to, binds its dates without a type; for
+    \c DATETIMEOFFSET columns see @ref sybase_explicit_date_binds
 
     @section freetds_native_bulk_transactions Transaction and Error Semantics
 
