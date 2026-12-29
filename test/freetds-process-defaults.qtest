@@ -6,6 +6,7 @@
 %no-child-restrictions
 %prepend-module-path "${SCRIPT_DIR}/../build"
 %requires QUnit
+%requires FsUtil
 %requires freetds
 
 %exec-class FreetdsProcessDefaultsTest
@@ -26,6 +27,8 @@ nothing sub open_ds(hash<auto> cfg) {
         addTestCase("option registration and text parsing", \optionTest());
         addTestCase("missing or empty user, host, port, db refused when restricted", \requiredValuesTest());
         addTestCase("empty password connects directly on loopback without process defaults", \emptyPasswordTest());
+        addTestCase("child with TDSHOST/TDSPORT/TDSQUERY/FREETDSCONF connects only to datasource listener",
+            \envAndFreetdsConfTest());
         addTestCase("PO_NO_* without SandboxManager is not restricted", \parseOptionsOnlyTest());
         set_return_value(main());
     }
@@ -127,6 +130,108 @@ nothing sub open_ds(hash<auto> cfg) {
         assertThrows("TDS-CTLIB-CONNECT-ERROR", \ds.open());
         done.waitForZero(5s);
         assertEq(1, accepted.getCount(), "direct loopback connect attempted with empty password");
+    }
+
+    envAndFreetdsConfTest() {
+        # Child process with TDSHOST, TDSPORT, TDSQUERY, DSQUERY, and a FREETDSCONF whose [global] and alias
+        # point to a second local listener: the connection must reach only the datasource's listener and the
+        # second listener must see nothing.
+        Socket dsSrv();
+        dsSrv.bind("127.0.0.1:0", True);
+        dsSrv.listen();
+        on_exit dsSrv.close();
+        int dsPort = dsSrv.getSocketInfo().port;
+
+        Socket envSrv();
+        envSrv.bind("127.0.0.1:0", True);
+        envSrv.listen();
+        on_exit envSrv.close();
+        int envPort = envSrv.getSocketInfo().port;
+
+        TmpDir td("freetds-pd-");
+        string tmpdir = td.path;
+
+        string confPath = tmpdir + "/freetds.conf";
+        {
+            File f();
+            f.open2(confPath, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+            f.write(sprintf("[global]\n\thost = 127.0.0.1\n\tport = %d\n\ttds version = 7.4\n\n"
+                "[env-alias]\n\thost = 127.0.0.1\n\tport = %d\n\ttds version = 7.4\n", envPort, envPort));
+        }
+
+        string modDir = realpath(get_script_dir() + "/../build");
+
+        string childPath = tmpdir + "/child.qr";
+        {
+            File f();
+            f.open2(childPath, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+            f.write(sprintf("%%modern\n%%no-child-restrictions\n%%prepend-module-path %y\n%%requires freetds\n"
+                "sub try_open(hash<auto> cfg) {\n"
+                "    try {\n"
+                "        Datasource ds(cfg);\n"
+                "        ds.open();\n"
+                "    } catch (hash<ExceptionInfo> ex) {\n"
+                "        if (ex.err != \"TDS-CTLIB-CONNECT-ERROR\") { rethrow; }\n"
+                "    }\n"
+                "}\n"
+                "try_open({\"type\": \"freetds\", \"user\": \"invented-user\", \"pass\": \"invented-pass\", "
+                "\"db\": \"invented-db\", \"host\": \"127.0.0.1\", \"port\": %d, "
+                "\"options\": {\"no-process-defaults\": True, \"login-timeout\": 5, \"tds-version\": \"7.4\"}});\n"
+                "Program p(PO_NEW_STYLE);\n"
+                "p.loadModule(\"freetds\");\n"
+                "p.parse(\"%%modern\\nstring sub go(int port) { try { Datasource ds({\\\"type\\\": \\\"freetds\\\", "
+                "\\\"user\\\": \\\"invented-user\\\", \\\"pass\\\": \\\"invented-pass\\\", \\\"db\\\": \\\"invented-db\\\", "
+                "\\\"host\\\": \\\"127.0.0.1\\\", \\\"port\\\": port, \\\"options\\\": {\\\"login-timeout\\\": 5, "
+                "\\\"tds-version\\\": \\\"7.4\\\"}}); ds.open(); return \\\"OK\\\"; } catch (hash<ExceptionInfo> ex) { "
+                "return ex.err; } }\", \"child-sb\");\n"
+                "SandboxManager sm();\n"
+                "sm.setNetworkDefaultPolicy(True);\n"
+                "sm.setFilesystemDefaultPolicy(True);\n"
+                "sm.setRawDatasourcePolicy(True);\n"
+                "p.setSandboxManager(sm);\n"
+                "string err = p.callFunction(\"go\", %d);\n"
+                "if (err != \"TDS-CTLIB-CONNECT-ERROR\") { throw \"CHILD-ERROR\", err; }\n"
+                "print(\"OK\\n\");\n", modDir, dsPort, dsPort));
+        }
+
+        Counter dsAccepted();
+        Counter envAccepted();
+        Counter dsDone(1);
+        Counter envDone(1);
+        background sub () {
+            on_exit dsDone.dec();
+            for (int i = 0; i < 2; ++i) {
+                try {
+                    Socket peer = dsSrv.accept(10s);
+                    dsAccepted.inc();
+                    peer.close();
+                } catch () {
+                    break;
+                }
+            }
+        }();
+        background sub () {
+            on_exit envDone.dec();
+            try {
+                Socket peer = envSrv.accept(2s);
+                envAccepted.inc();
+                peer.close();
+            } catch () {
+            }
+        }();
+
+        string qoreBin = QORE_ARGV[0];
+        string cmd = sprintf("FREETDSCONF=%s TDSHOST=127.0.0.1 TDSPORT=%d TDSQUERY=env-alias DSQUERY=env-alias "
+            "%s --enable-debug %s",
+            confPath, envPort, qoreBin, childPath);
+        int rc;
+        string out = backquote(cmd, \rc);
+        dsDone.waitForZero(10s);
+        envDone.waitForZero(5s);
+        assertEq(0, rc, sprintf("child exited 0 (out=%y)", out));
+        assertEq("OK\n", out, "child completed both direct connections");
+        assertEq(2, dsAccepted.getCount(), "datasource listener received both connections");
+        assertEq(0, envAccepted.getCount(), "second listener named by TDS*/FREETDSCONF saw nothing");
     }
 
     parseOptionsOnlyTest() {

@@ -29,13 +29,14 @@
 #include <strings.h>
 
 //! Connections that take no login or server target from the process
-/** FreeTDS uses the process's Kerberos ticket when the user name is empty (if built with Kerberos) and looks up
-    server aliases, host names, and ports in freetds.conf / ~/.freetds.conf / FREETDSCONF / DSQUERY / TDSHOST /
-    TDSPORT when host and port are not both given directly.
+/** When restricted, server, port, user, and password come only from the datasource (explicit user, db, host, and
+    port are required) and never from the process (such as Kerberos tickets or TDSHOST / TDSPORT / TDSQUERY /
+    DSQUERY).  FreeTDS still reads its configuration (freetds.conf, TDSVER) for TLS/encryption settings, instance
+    name, protocol version, and its log (administrator settings).
 
-    A connection does not get these defaults if sandboxed code, or code acting for it, configured it, or if the
-    datasource has the no-process-defaults option.  Code that no sandbox governs is not limited, also if it is parsed
-    with restricting parse options (PO_NO_*).
+    A connection is restricted if sandboxed code, or code acting for it, configured it, or if the datasource has
+    the no-process-defaults option.  Code that no sandbox governs is not limited, also if it is parsed with
+    restricting parse options (PO_NO_*).
 */
 namespace qore_sybase_defaults {
 
