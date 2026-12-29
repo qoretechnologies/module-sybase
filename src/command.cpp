@@ -506,14 +506,18 @@ void command::send(ExceptionSink *xsink) {
       return;
    }
 
-   CS_RETCODE err;
+   CS_RETCODE err = CS_FAIL;
+   bool cancelled = false;
    {
       // Register cancel callback for interruptible execution
       QoreSybaseCancelHelper cancel_helper(m_conn.getConnection());
-      if (cancel_helper.checkCancel(xsink, "sending TDS command")) {
-         return;
+      cancelled = cancel_helper.checkCancel(xsink, "sending TDS command");
+      if (!cancelled) {
+         err = ct_send(m_cmd);
       }
-      err = ct_send(m_cmd);
+   }
+   if (cancelled) {
+      return;
    }
 
    if (err != CS_SUCCEED) {
@@ -542,15 +546,19 @@ bool command::fetch_row_into_buffers(ExceptionSink* xsink) {
    if (results_read()) {
       return false;
    }
-   CS_INT rows_read;
-   CS_RETCODE err;
+   CS_INT rows_read = 0;
+   CS_RETCODE err = CS_FAIL;
+   bool cancelled = false;
    {
       // Register cancel callback for interruptible fetch
       QoreSybaseCancelHelper cancel_helper(m_conn.getConnection());
-      if (cancel_helper.checkCancel(xsink, "fetching TDS rows")) {
-         return -1;
+      cancelled = cancel_helper.checkCancel(xsink, "fetching TDS rows");
+      if (!cancelled) {
+         err = ct_fetch(m_cmd, CS_UNUSED, CS_UNUSED, CS_UNUSED, &rows_read);
       }
-      err = ct_fetch(m_cmd, CS_UNUSED, CS_UNUSED, CS_UNUSED, &rows_read);
+   }
+   if (cancelled) {
+      return false;
    }
     //printd(5, "command::fetch_row_into_buffers() err: %d (CS_END_DATA: %d)\n", err, CS_END_DATA);
     if (err == CS_SUCCEED) {
@@ -933,14 +941,16 @@ command::ResType command::read_next_result1(bool& disconnect, ExceptionSink* xsi
 
     CS_INT result_type;
     CS_RETCODE err = CS_FAIL;
+    bool cancelled = false;
     {
         // Register cancel callback for interruptible results fetch
         QoreSybaseCancelHelper cancel_helper(m_conn.getConnection());
-        if (!cancel_helper.checkCancel(xsink, "reading TDS results")) {
+        cancelled = cancel_helper.checkCancel(xsink, "reading TDS results");
+        if (!cancelled) {
             err = ct_results(m_cmd, &result_type);
         }
     }
-    if (*xsink) {
+    if (cancelled) {
         lastRes = RES_CANCELED;
         if (cancelIntern()) {
             disconnect = true;
@@ -1369,6 +1379,9 @@ QoreHashNode* command::read_cols(const Placeholders* ph, int cnt, bool cols, Exc
             break;
         }
     }
+    if (*xsink) {
+        return nullptr;
+    }
     return h.release();
 }
 
@@ -1410,6 +1423,9 @@ QoreValue command::read_rows(const Placeholders *ph, ExceptionSink* xsink, bool 
         }
         else
             rv = h.release();
+    }
+    if (*xsink) {
+        return QoreValue();
     }
     return rv.release();
 }
@@ -1838,13 +1854,17 @@ QoreValue command::read_streamed_value(unsigned col_idx, const CS_DATAFMT_EX& da
             req_len = static_cast<CS_INT>(capped);
         }
         CS_INT outlen = 0;
-        CS_RETCODE rc;
+        CS_RETCODE rc = CS_FAIL;
+        bool cancelled = false;
         {
             QoreSybaseCancelHelper cancel_helper(m_conn.getConnection());
-            if (cancel_helper.checkCancel(xsink, "reading TDS column data")) {
-                return -1;
+            cancelled = cancel_helper.checkCancel(xsink, "reading TDS column data");
+            if (!cancelled) {
+                rc = ct_get_data(m_cmd, col_idx + 1, chunk.data(), req_len, &outlen);
             }
-            rc = ct_get_data(m_cmd, col_idx + 1, chunk.data(), req_len, &outlen);
+        }
+        if (cancelled) {
+            return QoreValue();
         }
         if (rc == CS_SUCCEED || rc == CS_END_ITEM || rc == CS_END_DATA) {
             if (outlen > 0) {
@@ -2171,6 +2191,9 @@ QoreColumnarResult* command::read_columnar(const Placeholders* ph, int cnt, Exce
         if (--cnt == 0) {
             break;
         }
+    }
+    if (*xsink) {
+        return nullptr;
     }
 
     ReferenceHolder<QoreHashNode> columns(new QoreHashNode, xsink);

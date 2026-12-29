@@ -387,13 +387,18 @@ int QoreSybaseBulkLoadState::initialize(const QoreString* table, const QoreListN
         cancelAndRollback(xsink, true);
         return -1;
     }
+    bool cancelled = false;
     {
         QoreSybaseCancelHelper cancel_helper(conn.getConnection());
-        if (cancel_helper.checkCancel(xsink, "initializing FreeTDS bulk load")) {
-            return -1;
+        cancelled = cancel_helper.checkCancel(xsink, "initializing FreeTDS bulk load");
+        if (!cancelled) {
+            ret = blk_init(descriptor, CS_BLK_IN, const_cast<CS_CHAR*>(table->c_str()),
+                static_cast<CS_INT>(table->size()));
         }
-        ret = blk_init(descriptor, CS_BLK_IN, const_cast<CS_CHAR*>(table->c_str()),
-            static_cast<CS_INT>(table->size()));
+    }
+    if (cancelled) {
+        cancelAndRollback(xsink, true);
+        return -1;
     }
     if (ret != CS_SUCCEED) {
         conn.purge_messages(xsink);
@@ -751,14 +756,20 @@ int QoreSybaseBulkLoadState::sendRows(const QoreHashNode* rows, ExceptionSink* x
                 return -1;
             }
         }
-        CS_RETCODE ret;
+        CS_RETCODE ret = CS_FAIL;
+        bool cancelled = false;
         {
             QoreSybaseCancelHelper cancel_helper(conn.getConnection());
-            if (cancel_helper.checkCancel(xsink, "sending FreeTDS bulk-load row")) {
-                return -1;
+            cancelled = cancel_helper.checkCancel(xsink, "sending FreeTDS bulk-load row");
+            if (!cancelled) {
+                protocol_started = true;
+                ret = blk_rowxfer(descriptor);
             }
-            protocol_started = true;
-            ret = blk_rowxfer(descriptor);
+        }
+        if (cancelled) {
+            failed = true;
+            stream_ok = false;
+            return -1;
         }
         if (ret != CS_SUCCEED) {
             failed = true;
@@ -805,14 +816,21 @@ int QoreSybaseBulkLoadState::finish(bool success, ExceptionSink* xsink) {
     }
     if (native_success && protocol_started) {
         CS_INT copied = 0;
-        CS_RETCODE ret;
+        CS_RETCODE ret = CS_FAIL;
+        bool cancelled = false;
         {
             QoreSybaseCancelHelper cancel_helper(conn.getConnection());
-            if (cancel_helper.checkCancel(xsink, "finalizing FreeTDS bulk load")) {
-                return -1;
+            cancelled = cancel_helper.checkCancel(xsink, "finalizing FreeTDS bulk load");
+            if (!cancelled) {
+                ret = blk_done(descriptor, CS_BLK_ALL, &copied);
             }
-            ret = blk_done(descriptor, CS_BLK_ALL, &copied);
         }
+        if (cancelled) {
+            failed = true;
+            stream_ok = false;
+            native_success = false;
+            rc = -1;
+        } else {
         int message_rc = conn.purge_messages(xsink);
         CS_RETCODE drop_rc = CS_SUCCEED;
         if (ret == CS_SUCCEED) {
@@ -847,6 +865,7 @@ int QoreSybaseBulkLoadState::finish(bool success, ExceptionSink* xsink) {
             rc = -1;
         } else {
             savepoint = false;
+        }
         }
     }
     if (!native_success && cancelAndRollback(xsink, true)) {

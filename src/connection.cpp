@@ -216,10 +216,17 @@ int connection::direct_execute(const char* sql_text, ExceptionSink* xsink) {
     if (qore_check_cancel(xsink))
         return -1;
 
+    bool cancelled = false;
     {
         // Register cancel callback for interruptible execution
         QoreSybaseCancelHelper cancel_helper(m_connection);
-        err = ct_send(cmd);
+        cancelled = cancel_helper.checkCancel(xsink, "sending TDS command");
+        if (!cancelled) {
+            err = ct_send(cmd);
+        }
+    }
+    if (cancelled) {
+        return -1;
     }
     if (err != CS_SUCCEED)
         do_exception(xsink, "TDS-EXEC-ERROR", "ct_send() failed");
@@ -253,16 +260,11 @@ int connection::direct_execute(const char* sql_text, ExceptionSink* xsink) {
     {
         // Move cancel helper outside the loop for efficiency
         QoreSybaseCancelHelper cancel_helper(m_connection);
-        if (!cancel_helper.checkCancel(xsink, "reading TDS results")) {
-            while (true) {
-                err = ct_results(cmd, &result_type);
-                if (err != CS_SUCCEED)
-                    break;
-            }
+        while (true) {
+            err = ct_results(cmd, &result_type);
+            if (err != CS_SUCCEED)
+                break;
         }
-    }
-    if (*xsink) {
-        return -1;
     }
     canceller.Dismiss();
 
