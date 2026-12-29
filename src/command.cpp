@@ -49,6 +49,12 @@
 #include "utils.h"
 #include "resultfactory.h"
 
+#ifdef FREETDS
+// the type datetimeoffset on the server, given as the user type of a CS_BIGDATETIME_TYPE column by newer FreeTDS
+// versions (1.4.10 has it, 1.3.17 does not); the ct-lib headers have no name for it
+static constexpr CS_INT FREETDS_DATETIMEOFFSET = 43;
+#endif
+
 #ifdef HAVE_QORE_COLUMNAR_RESULT
 namespace {
 struct SybaseColumnarStorage {
@@ -602,7 +608,8 @@ void command::set_params(sybase_query &query, const QoreListNode* args, Exceptio
 
         CS_RETCODE err = CS_FAIL;
 
-        if (val.isNullOrNothing()) {
+        // binds an SQL NULL value; returns 0 for OK, -1 for error (an exception is raised)
+        auto bind_null = [&]() -> int {
 #ifdef FREETDS
             // it seems to be necessary to specify a type like
             // this to get a null value to be bound with freetds
@@ -615,6 +622,13 @@ void command::set_params(sybase_query &query, const QoreListNode* args, Exceptio
             if (err != CS_SUCCEED) {
                 m_conn.do_exception(xsink, "TDS-EXEC-ERROR",
                     "ct_param() for 'null' failed for parameter %u with error %d", i, (int)err);
+                return -1;
+            }
+            return 0;
+        };
+
+        if (val.isNullOrNothing()) {
+            if (bind_null()) {
                 return;
             }
             continue;
@@ -671,7 +685,7 @@ void command::set_params(sybase_query &query, const QoreListNode* args, Exceptio
                     // this is the only reliable way to bind values with sub-second resolution
                     CS_DATETIME dt;
                     ss::Conversions conv;
-                    if (conv.DateTime_to_DATETIME(date, dt, xsink)) {
+                    if (conv.DateTime_to_DATETIME(date, dt, m_conn.getTZ(), xsink)) {
                         throw ss::Error("TDS-EXEC-ERROR", "can't convert date");
                     }
 
@@ -736,32 +750,56 @@ void command::set_params(sybase_query &query, const QoreListNode* args, Exceptio
             case NT_HASH: {
                 const QoreHashNode* h = val.get<const QoreHashNode>();
                 QoreValue t = h->getKeyValue("type");
-                QoreValue v = h->getKeyValue("value");
+                QoreValue v = h->getKeyValue("value").resolveIndirect();
                 if (t && t.getType() == NT_STRING) {
                     QoreStringValueHelper str(t);
-                    if (!strcmp(str->c_str(), "date")) {
+                    bool with_offset = !strcmp(str->c_str(), "datetimeoffset");
+#ifndef FREETDS
+                    if (with_offset) {
+                        m_conn.do_exception(xsink, "TDS-BIND-ERROR", "bind type '%s' is supported only by the "
+                            "'freetds' driver with a Microsoft SQL Server", str->c_str());
+                        return;
+                    }
+#endif
+                    if (with_offset || !strcmp(str->c_str(), "date")) {
+                        if (v.isNullOrNothing()) {
+                            if (bind_null()) {
+                                return;
+                            }
+                            continue;
+                        }
                         if (v.getType() != NT_DATE) {
                             m_conn.do_exception(xsink, "TDS-BIND-ERROR", "expecting type 'date' for bind type '%s'; "
                                 "got type '%s' instead", str->c_str(), v.getFullTypeName());
                             return;
                         }
-                        // NOTE: cannot bind by CS_BIGDATETIME_TYPE
-                        // binding by CS_CHAR_TYPE works for BIGDATETIME / DATETIME2 columns, but will fail with a
-                        // DATETIME column
                         const DateTimeNode* date = v.get<const DateTimeNode>();
-                        qore_tm info;
-                        date->getInfo(m_conn.getTZ(), info);
-                        QoreStringMaker str("%04d-%02d-%02dT%02d:%02d:%02d", info.year, info.month, info.day,
-                            info.hour, info.minute, info.second);
-                        if (info.us) {
-                            str.sprintf(".%06d", info.us);
+                        QoreString text;
+                        if (date->isRelative()) {
+                            m_conn.do_exception(xsink, "TDS-BIND-ERROR", "expecting an absolute date for bind "
+                                "type '%s'; got a relative date instead", str->c_str());
+                            return;
+                        }
+                        if (with_offset) {
+                            ss::Conversions::DateTime_to_offset_text(*date, text);
+                        } else {
+                            // NOTE: cannot bind by CS_BIGDATETIME_TYPE
+                            // binding by CS_CHAR_TYPE works for BIGDATETIME / DATETIME2 columns, but will fail with a
+                            // DATETIME column
+                            qore_tm info;
+                            date->getInfo(m_conn.getTZ(), info);
+                            text.sprintf("%04d-%02d-%02dT%02d:%02d:%02d", info.year, info.month, info.day,
+                                info.hour, info.minute, info.second);
+                            if (info.us) {
+                                text.sprintf(".%06d", info.us);
+                            }
                         }
                         datafmt.datatype = CS_CHAR_TYPE;
                         datafmt.format = CS_FMT_UNUSED;
-                        int slen = str.strlen();
+                        int slen = text.strlen();
                         datafmt.maxlength = slen;
-                        err = ct_param(m_cmd, &datafmt, (CS_VOID*)str.c_str(), slen, 0);
-                        return;
+                        err = ct_param(m_cmd, &datafmt, (CS_VOID*)text.c_str(), slen, 0);
+                        break;
                     }
                     m_conn.do_exception(xsink, "TDS-BIND-ERROR", "unknown explicit bind type '%s'", str->c_str());
                     return;
@@ -1845,13 +1883,19 @@ QoreValue command::get_value(unsigned col_idx, const CS_DATAFMT_EX& datafmt,
         case CS_DATETIME4_TYPE: {
             ss::Conversions conv;
             CS_DATETIME4* value = (CS_DATETIME4*)(buffer.value);
-            return conv.DATETIME4_to_DateTime(*value);
+            return conv.DATETIME4_to_DateTime(*value, m_conn.getTZ());
         }
 
 #ifdef CS_BIGDATETIME_TYPE
         case CS_BIGDATETIME_TYPE: {
             // number of microseconds after 0000-01-01
             uint64_t* value = (uint64_t*)(buffer.value);
+#ifdef FREETDS
+            // FreeTDS gives a datetimeoffset value in UTC, and the type on the server as the user type (qore#10360)
+            if (datafmt.usertype == FREETDS_DATETIMEOFFSET) {
+                return ss::Conversions::BIGDATETIME_UTC_to_DateTime(*value, m_conn.getTZ());
+            }
+#endif
             return ss::Conversions::BIGDATETIME_to_DateTime(*value, m_conn.getTZ());
         }
 #endif
@@ -1866,8 +1910,8 @@ QoreValue command::get_value(unsigned col_idx, const CS_DATAFMT_EX& datafmt,
 
 #ifdef CS_DATE_TYPE
         case CS_DATE_TYPE: {
-            // number of days since 1900-01-01
-            unsigned* value = (unsigned*)(buffer.value);
+            // number of days since 1900-01-01, negative before
+            int32_t* value = (int32_t*)(buffer.value);
             return ss::Conversions::DATE_to_DateTime(*value, m_conn.getTZ());
 
         }

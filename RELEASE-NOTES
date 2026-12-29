@@ -1,3 +1,6 @@
+Version 1.6 raises SQLSTATEMENT-DESCRIBE-ERROR if a statement is described before
+it is executed.
+
 Version 1.5 sets arg.commit_outcome_unknown to True on exceptions when
 the connection is lost while waiting for a commit reply.
 

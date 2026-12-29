@@ -69,8 +69,12 @@ public class FreetdsNativeBulkLoadTest inherits QUnit::Test {
 
         addTestCase("native capability and scalar rows", \capabilityAndScalarTest());
         addTestCase("native FreeTDS supported types", \supportedTypesTest());
+        addTestCase("native date range", \dateRangeTest());
+        addTestCase("native datetimeoffset values", \dateTimeOffsetTest());
         addTestCase("BulkSqlUtil native FreeTDS BCP", \nativeBulkSqlUtilTest());
         addTestCase("native abort preserves prior transaction work", \savepointAbortTest());
+        addTestCase("commit is refused while a native load is active", \activeCommitTest());
+        addTestCase("rollback aborts an active native load", \activeRollbackTest());
         addTestCase("native finish participates in transaction", \transactionParticipationTest());
         addTestCase("native type error cleanup and reuse", \conversionErrorTest());
         addTestCase("native observer refusal", \observerRefusalTest());
@@ -255,6 +259,94 @@ public class FreetdsNativeBulkLoadTest inherits QUnit::Test {
         ds.rollback();
     }
 
+    #! qore#10363: every year from 1 to 9999 is stored as given, with the local time of the server's time zone
+    dateRangeTest() {
+        Datasource ds = setupTable();
+        on_exit dropTables(ds);
+        ds.execRaw(sprintf("create table %s (id int not null, date_col date null, dt2_col datetime2(6) null, "
+            "dt0_col datetime2(0) null)", TypedTableName));
+        ds.commit();
+        list<string> l = ("0001-01-01T00:00:00.000000", "0049-06-15T12:30:00.250000", "0099-06-15T12:30:00.250000",
+            "0999-12-31T23:59:59.000001", "1582-10-15T12:30:00.250000", "1752-12-31T23:59:59.999999",
+            "1753-01-01T00:00:00.000000", "1899-12-31T23:59:59.500000", "1900-01-01T00:00:00.000000",
+            "1969-12-31T23:59:59.500000", "2026-07-01T12:30:00.123456", "9999-12-31T23:59:59.000000");
+        TimeZone tz(ds.getOption("timezone"));
+        assertTrue(ds.bulkLoadBegin(TypedTableName, ("id", "date_col", "dt2_col", "dt0_col"), NOTHING));
+        # the date in another time zone is the same instant
+        list<date> dates = map tz.date($1), l;
+        dates = map $# % 2 ? $1 : (new TimeZone("UTC")).date($1), dates;
+        ds.bulkLoadRows({
+            "id": (map $#, l),
+            "date_col": dates,
+            "dt2_col": dates,
+            "dt0_col": NOTHING,
+        });
+        ds.bulkLoadRows({"id": 100, "date_col": NOTHING, "dt2_col": NOTHING,
+            "dt0_col": tz.date("2026-07-01T12:30:00.500000")});
+        ds.bulkLoadEnd(True);
+        hash<auto> rows = ds.select(sprintf("select convert(varchar(10), date_col, 23) d, "
+            "convert(varchar(26), dt2_col, 126) t from %s where id < 100 order by id", TypedTableName));
+        foreach string str in (l) {
+            assertEq(substr(str, 0, 10), rows.d[$#], "date " + str);
+            # style 126 leaves out a fraction of zero
+            assertEq(replace(str, ".000000", ""), rows.t[$#], "datetime2 " + str);
+        }
+        hash<auto> row = ds.selectRow(sprintf("select date_col, dt2_col, convert(varchar(30), dt0_col, 126) t "
+            "from %s where id = 100", TypedTableName));
+        assertEq({"date_col": NULL, "dt2_col": NULL, "t": "2026-07-01T12:30:01"}, row);
+        ds.rollback();
+    }
+
+    #! qore#10363: a datetimeoffset column gets the instant of the date
+    dateTimeOffsetTest() {
+        Datasource ds = setupTable();
+        on_exit dropTables(ds);
+        ds.execRaw(sprintf("create table %s (id int not null, c datetimeoffset(6) null, c0 datetimeoffset(0) null)",
+            TypedTableName));
+        ds.commit();
+        list<auto> l = (
+            (2026-07-01T12:30:00.250Z, "2026-07-01T12:30:00.250000"),
+            ((new TimeZone("America/New_York")).date("2026-07-01T12:30:00.123456"), "2026-07-01T16:30:00.123456"),
+            ((new TimeZone("Asia/Tokyo")).date("2026-01-01T00:00:00"), "2025-12-31T15:00:00"),
+            ((new TimeZone("Asia/Kathmandu")).date("2026-01-01T00:00:00"), "2025-12-31T18:15:00"),
+            ((new TimeZone("America/St_Johns")).date("2026-01-01T00:00:00"), "2026-01-01T03:30:00"),
+            # the two instants of a local time that occurs twice, and the hour after a skipped one
+            (2026-10-25T00:30:00Z, "2026-10-25T00:30:00"),
+            (2026-10-25T01:30:00Z, "2026-10-25T01:30:00"),
+            (2026-03-29T01:00:00Z, "2026-03-29T01:00:00"),
+            (1969-12-31T23:59:59.500Z, "1969-12-31T23:59:59.500000"),
+            (0001-01-01T00:00:00Z, "0001-01-01T00:00:00"),
+            (9999-12-31T23:59:59.999999Z, "9999-12-31T23:59:59.999999"),
+        );
+        foreach string zone in ("UTC", "America/New_York", "Europe/Prague") {
+            Datasource zds(connstr + "{timezone=" + zone + "}");
+            on_exit zds.close();
+            assertTrue(zds.bulkLoadBegin(TypedTableName, ("id", "c", "c0"), NOTHING), zone + " eligible");
+            zds.bulkLoadRows({"id": (map $#, l), "c": (map $1[0], l), "c0": NOTHING});
+            zds.bulkLoadRows({"id": 100, "c": NOTHING, "c0": 2026-07-01T12:30:00Z});
+            zds.bulkLoadEnd(True);
+            hash<auto> rows = zds.select(sprintf("select c, convert(varchar(40), c, 126) t from %s where id < 100 "
+                "order by id", TypedTableName));
+            foreach list<auto> i in (l) {
+                assertEq(i[0], rows.c[$#], sprintf("%s value %y", zone, i[0]));
+                assertEq(i[1] + "+00:00", rows.t[$#], sprintf("%s text %y", zone, i[0]));
+            }
+            assertEq({"c": NULL, "c0": 2026-07-01T12:30:00Z}, zds.selectRow(sprintf("select c, c0 from %s "
+                "where id = 100", TypedTableName)), zone + " NULL and no fraction");
+            zds.rollback();
+
+            # year 10000 or 0 in UTC is refused, whatever the year in the date's own time zone is
+            foreach date d in (9999-12-31T23:30:00-01:00, 0001-01-01T00:30:00+01:00, 2D) {
+                zds.bulkLoadBegin(TypedTableName, ("id", "c", "c0"), NOTHING);
+                assertThrows("DBI:FREETDS:BULK-LOAD-ERROR", sub () {
+                    zds.bulkLoadRows({"id": 1, "c": d, "c0": NOTHING});
+                });
+                zds.bulkLoadEnd(False);
+                zds.rollback();
+            }
+        }
+    }
+
     nativeBulkSqlUtilTest() {
         Datasource ds = setupTable();
         on_exit dropTables(ds);
@@ -289,13 +381,68 @@ public class FreetdsNativeBulkLoadTest inherits QUnit::Test {
 
         assertTrue(ds.bulkLoadBegin(TableName, ("id", "text_col"), NOTHING));
         ds.bulkLoadRows({"id": (11, 12), "text_col": ("native", "native")});
-        assertThrows("DBI:FREETDS:BULK-LOAD-ERROR", sub () { ds.commit(); });
-        assertThrows("DBI:FREETDS:BULK-LOAD-ERROR", sub () { ds.rollback(); });
         ds.bulkLoadEnd(False);
 
         assertEq(1, ds.selectRow(sprintf("select count(*) c from %s where id = 10", TableName)).c);
         assertEq(0, ds.selectRow(sprintf("select count(*) c from %s where id in (11, 12)", TableName)).c);
         ds.rollback();
+    }
+
+    #! Marks the connection with a temporary table, which the server drops when the connection is closed
+    private markConnection(Datasource ds) {
+        ds.execRaw("create table #qore_bulk_connection (id int)");
+        ds.commit();
+    }
+
+    #! Checks that the connection is still the marked one, and that it can load and commit rows
+    private checkConnection(Datasource ds) {
+        assertEq(1, ds.selectRow("select count(*) c from tempdb.sys.objects "
+            "where object_id = object_id('tempdb..#qore_bulk_connection')").c, "the connection is the same");
+        assertTrue(ds.bulkLoadBegin(TableName, ("id", "text_col"), NOTHING));
+        ds.bulkLoadRows({"id": (18,), "text_col": ("again",)});
+        ds.bulkLoadEnd(True);
+        ds.commit();
+        assertEq("again", ds.selectRow(sprintf("select text_col from %s", TableName)).text_col);
+        ds.commit();
+    }
+
+    activeCommitTest() {
+        Datasource ds = setupTable();
+        on_exit dropTables(ds);
+        markConnection(ds);
+        ds.execRaw(sprintf("insert into %s (id, text_col) values (15, 'before')", TableName));
+
+        assertTrue(ds.bulkLoadBegin(TableName, ("id", "text_col"), NOTHING));
+        ds.bulkLoadRows({"id": (16, 17), "text_col": ("native", "native")});
+        assertThrows("DBI:FREETDS:BULK-LOAD-ERROR",
+            "cannot commit while a native FreeTDS bulk-load operation is active", sub () { ds.commit(); });
+
+        # nothing has been committed in any case; a Qore version that rolls the transaction back after a refused commit
+        # (qore#9799) has ended the load with it
+        try {
+            ds.bulkLoadEnd(False);
+        } catch (hash<ExceptionInfo> ex) {
+            assertEq("DBI:FREETDS:BULK-LOAD-ERROR", ex.err);
+            assertEq("no native FreeTDS bulk-load operation is active", ex.desc);
+        }
+        ds.rollback();
+        assertEq(0, ds.selectRow(sprintf("select count(*) c from %s", TableName)).c);
+        checkConnection(ds);
+    }
+
+    activeRollbackTest() {
+        Datasource ds = setupTable();
+        on_exit dropTables(ds);
+        markConnection(ds);
+        ds.execRaw(sprintf("insert into %s (id, text_col) values (15, 'before')", TableName));
+
+        assertTrue(ds.bulkLoadBegin(TableName, ("id", "text_col"), NOTHING));
+        ds.bulkLoadRows({"id": (16, 17), "text_col": ("native", "native")});
+        ds.rollback();
+        assertThrows("DBI:FREETDS:BULK-LOAD-ERROR", "no native FreeTDS bulk-load operation is active",
+            sub () { ds.bulkLoadEnd(False); });
+        assertEq(0, ds.selectRow(sprintf("select count(*) c from %s", TableName)).c);
+        checkConnection(ds);
     }
 
     transactionParticipationTest() {
