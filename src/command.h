@@ -47,6 +47,8 @@ struct CS_DATAFMT_EX : public CS_DATAFMT {
     int origin_datatype;
     //! the maximum length that the server described, before the driver adjusted it for its buffers
     CS_INT origin_maxlength;
+    //! true when the column is left unbound and read via ct_get_data() after ct_fetch()
+    bool streamed;
 };
 
 typedef std::vector<CS_DATAFMT_EX> row_result_t;
@@ -259,7 +261,13 @@ private:
     DLLLOCAL int append_buffers_to_list(row_result_t &column_info, row_output_buffers& all_buffers, class QoreHashNode *h, ExceptionSink* xsink);
 
     DLLLOCAL QoreHashNode* output_buffers_to_hash(const Placeholders* ph, ExceptionSink* xsink);
-    DLLLOCAL QoreValue get_value(const CS_DATAFMT_EX& datafmt, const output_value_buffer& buffer, ExceptionSink* xsink);
+    DLLLOCAL QoreValue get_value(unsigned col_idx, const CS_DATAFMT_EX& datafmt, const output_value_buffer* buffer, ExceptionSink* xsink);
+    DLLLOCAL QoreValue read_streamed_value(unsigned col_idx, const CS_DATAFMT_EX& datafmt, ExceptionSink* xsink);
+
+    //! columns with server maxlength above this threshold are streamed via ct_get_data() instead of ct_bind()
+    static constexpr CS_INT LOB_STREAM_THRESHOLD = 65536;
+    //! chunk size for ct_get_data() streaming
+    static constexpr CS_INT LOB_STREAM_CHUNK_SIZE = 65536;
 
     // call ct_result() once. Takes care of return value
     DLLLOCAL ResType read_next_result1(bool& disconnect, ExceptionSink* xsink);

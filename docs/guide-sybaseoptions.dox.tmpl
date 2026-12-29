@@ -44,6 +44,10 @@ DataourcePool dsp("freetds:user/pass@db%host.internal:1433{optimal-numbers}");
 
     Options are stored separately for each connection.
 
+    @note On the \c freetds driver, large LOB and \c MAX columns are streamed via \c ct_get_data() so values over
+    1 MiB are returned completely. The \c sybase driver (SAP Open Client) binds all columns and sets
+    \c CS_OPT_TEXTSIZE to 1 MiB, so it returns at most 1 MiB of a value.
+
     @section sybase_number_options Number Options
 
     The number options (\c "optimal-numbers", \c "string-numbers", and \c "numeric-numbers") are all

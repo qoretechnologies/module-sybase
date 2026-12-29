@@ -1,0 +1,268 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+
+%modern
+
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%requires QUnit
+
+%exec-class LargeLobTest
+
+public class LargeLobTest inherits QUnit::Test {
+    private {
+        Datasource ds;
+        string tbl;
+        string proc;
+    }
+
+    constructor() : Test("LargeLobTest", "1.0") {
+        string connstr = ENV.QORE_DB_CONNSTR_FREETDS ?? "freetds:test/test@mssql-local";
+        ds = new Datasource(connstr);
+        string suffix = sprintf("%d_%d", getpid(), rand() % 100000);
+        tbl = "dbo.lob10442_" + suffix;
+        proc = "dbo.lob10442_proc_" + suffix;
+
+        addTestCase("1 MiB boundary and 3 MiB across TEXT, VARCHAR(MAX), IMAGE, VARBINARY(MAX)", \testLargeBoundaries());
+        addTestCase("select, selectRows, selectColumnar, SQLStatement, and stored procedure", \testFetchPaths());
+        addTestCase("NULL and empty values for streamed LOB columns", \testNullAndEmpty());
+        addTestCase("Multi-byte UTF-8 across chunk boundaries", \testMultibyteChunkBoundary());
+        addTestCase("Two LOB columns and bound scalar after LOB across multiple rows", \testMultiLobAndBoundAfter());
+        addTestCase("XML, NTEXT > 64 KiB, single LOB over multiple rows, and VARCHAR(MAX) output param", \testXmlNtextSingleLobAndOutParam());
+
+        set_return_value(main());
+    }
+
+    destructor() {
+        try {
+            ds.exec("IF OBJECT_ID('" + proc + "', 'P') IS NOT NULL DROP PROCEDURE " + proc);
+            ds.exec("IF OBJECT_ID('" + tbl + "', 'U') IS NOT NULL DROP TABLE " + tbl);
+            ds.commit();
+        } catch () {}
+        try {
+            ds.close();
+        } catch () {}
+    }
+
+    private setupTable() {
+        ds.exec("IF OBJECT_ID('" + tbl + "', 'U') IS NOT NULL DROP TABLE " + tbl);
+        ds.exec("CREATE TABLE " + tbl + " (id INT PRIMARY KEY, t TEXT NULL, vm VARCHAR(MAX) NULL, img IMAGE NULL, bm VARBINARY(MAX) NULL, after_int INT NULL)");
+        ds.commit();
+    }
+
+    testLargeBoundaries() {
+        setupTable();
+
+        list<int> sizes = (1048575, 1048576, 1048577, 3145728);
+        int id = 1;
+        foreach int sz in (sizes) {
+            ds.exec(sprintf(
+                "INSERT INTO %s (id, t, vm, img, bm, after_int) VALUES (%d, "
+                "REPLICATE(CAST('A' AS VARCHAR(MAX)), %d), "
+                "REPLICATE(CAST('B' AS VARCHAR(MAX)), %d), "
+                "CAST(REPLICATE(CAST('C' AS VARCHAR(MAX)), %d) AS VARBINARY(MAX)), "
+                "CAST(REPLICATE(CAST('D' AS VARCHAR(MAX)), %d) AS VARBINARY(MAX)), %d)",
+                tbl, id, sz, sz, sz, sz, id * 10
+            ));
+            ++id;
+        }
+        ds.commit();
+
+        id = 1;
+        foreach int sz in (sizes) {
+            hash<auto> row = ds.selectRow(sprintf("SELECT t, vm, img, bm, after_int FROM %s WHERE id = %d", tbl, id));
+            assertEq(Type::String, row.t.type(), sprintf("TEXT type at %d", sz));
+            assertEq(sz, row.t.size(), sprintf("TEXT size %d", sz));
+            assertEq("A", substr(row.t, 0, 1), sprintf("TEXT first byte at %d", sz));
+            assertEq("A", substr(row.t, sz - 1, 1), sprintf("TEXT last byte at %d", sz));
+
+            assertEq(Type::String, row.vm.type(), sprintf("VARCHAR(MAX) type at %d", sz));
+            assertEq(sz, row.vm.size(), sprintf("VARCHAR(MAX) size %d", sz));
+            assertEq("B", substr(row.vm, sz - 1, 1), sprintf("VARCHAR(MAX) last byte at %d", sz));
+
+            assertEq(Type::Binary, row.img.type(), sprintf("IMAGE type at %d", sz));
+            assertEq(sz, row.img.size(), sprintf("IMAGE size %d", sz));
+            assertEq(ord("C"), row.img[sz - 1], sprintf("IMAGE last byte at %d", sz));
+
+            assertEq(Type::Binary, row.bm.type(), sprintf("VARBINARY(MAX) type at %d", sz));
+            assertEq(sz, row.bm.size(), sprintf("VARBINARY(MAX) size %d", sz));
+            assertEq(ord("D"), row.bm[sz - 1], sprintf("VARBINARY(MAX) last byte at %d", sz));
+
+            assertEq(id * 10, row.after_int, sprintf("bound scalar after LOB at %d", sz));
+            ++id;
+        }
+    }
+
+    testFetchPaths() {
+        setupTable();
+        int sz = 1048577;
+        ds.exec(sprintf(
+            "INSERT INTO %s (id, t, vm, img, bm, after_int) VALUES (1, "
+            "REPLICATE(CAST('T' AS VARCHAR(MAX)), %d), "
+            "REPLICATE(CAST('V' AS VARCHAR(MAX)), %d), "
+            "CAST(REPLICATE(CAST('I' AS VARCHAR(MAX)), %d) AS VARBINARY(MAX)), "
+            "CAST(REPLICATE(CAST('B' AS VARCHAR(MAX)), %d) AS VARBINARY(MAX)), 42)",
+            tbl, sz, sz, sz, sz
+        ));
+        ds.commit();
+
+        # select()
+        hash<auto> s = ds.select(sprintf("SELECT t, vm, img, bm, after_int FROM %s WHERE id = 1", tbl));
+        assertEq(sz, s.t[0].size(), "select() TEXT > 1 MiB");
+        assertEq(sz, s.vm[0].size(), "select() VARCHAR(MAX) > 1 MiB");
+        assertEq(sz, s.img[0].size(), "select() IMAGE > 1 MiB");
+        assertEq(sz, s.bm[0].size(), "select() VARBINARY(MAX) > 1 MiB");
+        assertEq(42, s.after_int[0], "select() after_int");
+
+        # selectRows()
+        list<auto> rows = ds.selectRows(sprintf("SELECT t, vm, img, bm, after_int FROM %s WHERE id = 1", tbl));
+        assertEq(1, rows.size());
+        assertEq(sz, rows[0].t.size(), "selectRows() TEXT > 1 MiB");
+        assertEq(sz, rows[0].vm.size(), "selectRows() VARCHAR(MAX) > 1 MiB");
+        assertEq(sz, rows[0].img.size(), "selectRows() IMAGE > 1 MiB");
+        assertEq(sz, rows[0].bm.size(), "selectRows() VARBINARY(MAX) > 1 MiB");
+
+        # selectColumnar()
+        ColumnarResult col = ds.selectColumnar(sprintf("SELECT id, t, vm, img, bm, after_int FROM %s WHERE id = 1", tbl));
+        assertEq(sz, col.getColumn("t")[0].size(), "selectColumnar() TEXT > 1 MiB");
+        assertEq(sz, col.getColumn("vm")[0].size(), "selectColumnar() VARCHAR(MAX) > 1 MiB");
+        assertEq(sz, col.getColumn("img")[0].size(), "selectColumnar() IMAGE > 1 MiB");
+        assertEq(sz, col.getColumn("bm")[0].size(), "selectColumnar() VARBINARY(MAX) > 1 MiB");
+        assertEq(42, col.getColumn("after_int")[0], "selectColumnar() after_int");
+
+        # SQLStatement
+        SQLStatement stmt(ds);
+        stmt.prepare(sprintf("SELECT t, vm, img, bm, after_int FROM %s WHERE id = 1", tbl));
+        stmt.exec();
+        assertTrue(stmt.next());
+        hash<auto> srow = stmt.fetchRow();
+        assertEq(sz, srow.t.size(), "SQLStatement TEXT > 1 MiB");
+        assertEq(sz, srow.bm.size(), "SQLStatement VARBINARY(MAX) > 1 MiB");
+        assertEq(42, srow.after_int, "SQLStatement after_int");
+        assertFalse(stmt.next());
+        stmt.close();
+
+        # Stored procedure result set
+        ds.exec("IF OBJECT_ID('" + proc + "', 'P') IS NOT NULL DROP PROCEDURE " + proc);
+        ds.exec(sprintf("CREATE PROCEDURE %s AS BEGIN SET NOCOUNT ON; SELECT t, vm, img, bm, after_int FROM %s WHERE id = 1; END", proc, tbl));
+        ds.commit();
+        hash<auto> pres = ds.select("EXEC " + proc);
+        assertEq(sz, pres.t[0].size(), "stored procedure TEXT > 1 MiB");
+        assertEq(sz, pres.vm[0].size(), "stored procedure VARCHAR(MAX) > 1 MiB");
+        assertEq(sz, pres.img[0].size(), "stored procedure IMAGE > 1 MiB");
+        assertEq(sz, pres.bm[0].size(), "stored procedure VARBINARY(MAX) > 1 MiB");
+        assertEq(42, pres.after_int[0], "stored procedure after_int");
+    }
+
+    testNullAndEmpty() {
+        setupTable();
+        ds.exec(sprintf("INSERT INTO %s (id, t, vm, img, bm, after_int) VALUES (1, NULL, NULL, NULL, NULL, 100)", tbl));
+        ds.exec(sprintf("INSERT INTO %s (id, t, vm, img, bm, after_int) VALUES (2, '', '', 0x, 0x, 200)", tbl));
+        ds.commit();
+
+        hash<auto> rnull = ds.selectRow(sprintf("SELECT t, vm, img, bm, after_int FROM %s WHERE id = 1", tbl));
+        assertEq(NULL, rnull.t, "NULL TEXT is SQL NULL");
+        assertEq(NULL, rnull.vm, "NULL VARCHAR(MAX) is SQL NULL");
+        assertEq(NULL, rnull.img, "NULL IMAGE is SQL NULL");
+        assertEq(NULL, rnull.bm, "NULL VARBINARY(MAX) is SQL NULL");
+        assertEq(100, rnull.after_int);
+
+        hash<auto> rempty = ds.selectRow(sprintf("SELECT t, vm, img, bm, after_int FROM %s WHERE id = 2", tbl));
+        assertEq(Type::String, rempty.t.type(), "empty TEXT is string");
+        assertEq("", rempty.t, "empty TEXT value");
+        assertEq(Type::String, rempty.vm.type(), "empty VARCHAR(MAX) is string");
+        assertEq("", rempty.vm, "empty VARCHAR(MAX) value");
+        assertEq(Type::Binary, rempty.img.type(), "empty IMAGE is binary");
+        assertEq(0, rempty.img.size(), "empty IMAGE size 0");
+        assertEq(Type::Binary, rempty.bm.type(), "empty VARBINARY(MAX) is binary");
+        assertEq(0, rempty.bm.size(), "empty VARBINARY(MAX) size 0");
+        assertEq(200, rempty.after_int);
+    }
+
+    testMultibyteChunkBoundary() {
+        # 65536 is not divisible by 3, so repeating 3-byte UTF-8 '€' (E2 82 AC) forces
+        # a multi-byte character to straddle the 64 KiB ct_get_data() chunk boundary.
+        int nchars = 40000; # 120,000 bytes (> 64 KiB)
+        hash<auto> row = ds.selectRow(sprintf("SELECT CAST(REPLICATE(CAST(N'€' AS NVARCHAR(MAX)), %d) AS NVARCHAR(MAX)) AS u", nchars));
+        assertEq(Type::String, row.u.type());
+        assertEq(nchars * 3, row.u.size(), "multi-byte UTF-8 byte length across 64 KiB boundary");
+        assertEq(nchars, row.u.length(), "multi-byte UTF-8 char length across 64 KiB boundary");
+        assertEq("€", substr(row.u, 0, 1));
+        assertEq("€", substr(row.u, nchars - 1, 1));
+    }
+
+    testMultiLobAndBoundAfter() {
+        setupTable();
+        ds.exec(sprintf("INSERT INTO %s (id, t, vm, img, bm, after_int) VALUES (1, REPLICATE(CAST('1' AS VARCHAR(MAX)), 100000), REPLICATE(CAST('2' AS VARCHAR(MAX)), 120000), CAST(REPLICATE(CAST('3' AS VARCHAR(MAX)), 90000) AS VARBINARY(MAX)), CAST(REPLICATE(CAST('4' AS VARCHAR(MAX)), 110000) AS VARBINARY(MAX)), 11)", tbl));
+        ds.exec(sprintf("INSERT INTO %s (id, t, vm, img, bm, after_int) VALUES (2, NULL, '', NULL, 0x, 22)", tbl));
+        ds.exec(sprintf("INSERT INTO %s (id, t, vm, img, bm, after_int) VALUES (3, REPLICATE(CAST('5' AS VARCHAR(MAX)), 1048577), REPLICATE(CAST('6' AS VARCHAR(MAX)), 1048578), CAST(REPLICATE(CAST('7' AS VARCHAR(MAX)), 80000) AS VARBINARY(MAX)), CAST(REPLICATE(CAST('8' AS VARCHAR(MAX)), 70000) AS VARBINARY(MAX)), 33)", tbl));
+        ds.commit();
+
+        list<auto> rows = ds.selectRows(sprintf("SELECT id, t, vm, img, bm, after_int FROM %s ORDER BY id", tbl));
+        assertEq(3, rows.size());
+        assertEq(100000, rows[0].t.size());
+        assertEq(120000, rows[0].vm.size());
+        assertEq(90000, rows[0].img.size());
+        assertEq(110000, rows[0].bm.size());
+        assertEq(11, rows[0].after_int);
+
+        assertEq(NULL, rows[1].t);
+        assertEq("", rows[1].vm);
+        assertEq(NULL, rows[1].img);
+        assertEq(0, rows[1].bm.size());
+        assertEq(22, rows[1].after_int);
+
+        assertEq(1048577, rows[2].t.size());
+        assertEq(1048578, rows[2].vm.size());
+        assertEq(80000, rows[2].img.size());
+        assertEq(70000, rows[2].bm.size());
+        assertEq(33, rows[2].after_int);
+    }
+
+    testXmlNtextSingleLobAndOutParam() {
+        # XML > 64 KiB (100 KiB payload inside <r>...</r>)
+        hash<auto> xrow = ds.selectRow("SELECT CAST('<r>' + REPLICATE(CAST('X' AS VARCHAR(MAX)), 100000) + '</r>' AS XML) AS x");
+        assertEq(Type::String, xrow.x.type(), "XML > 64 KiB returns string");
+        assertEq(100007, xrow.x.size(), "XML > 64 KiB full length preserved");
+
+        # NTEXT > 64 KiB (120,000 ASCII chars -> > 64 KiB)
+        string ntbl = tbl + "_ntext";
+        ds.exec("IF OBJECT_ID('" + ntbl + "', 'U') IS NOT NULL DROP TABLE " + ntbl);
+        ds.exec("CREATE TABLE " + ntbl + " (id INT PRIMARY KEY, nt NTEXT NULL)");
+        on_exit {
+            try { ds.exec("IF OBJECT_ID('" + ntbl + "', 'U') IS NOT NULL DROP TABLE " + ntbl); ds.commit(); } catch () {}
+        }
+        ds.exec(sprintf("INSERT INTO %s VALUES (1, REPLICATE(CAST(N'N' AS NVARCHAR(MAX)), 120000))", ntbl));
+        ds.commit();
+        hash<auto> nrow = ds.selectRow(sprintf("SELECT nt FROM %s WHERE id = 1", ntbl));
+        assertEq(Type::String, nrow.nt.type(), "NTEXT > 64 KiB returns string");
+        assertEq(120000, nrow.nt.size(), "NTEXT > 64 KiB full length preserved");
+
+        # Single LOB column over several rows (column number never changes; verifies ct_fetch() resets position)
+        setupTable();
+        ds.exec(sprintf("INSERT INTO %s (id, vm) VALUES (1, REPLICATE(CAST('A' AS VARCHAR(MAX)), 80000))", tbl));
+        ds.exec(sprintf("INSERT INTO %s (id, vm) VALUES (2, NULL)", tbl));
+        ds.exec(sprintf("INSERT INTO %s (id, vm) VALUES (3, '')", tbl));
+        ds.exec(sprintf("INSERT INTO %s (id, vm) VALUES (4, REPLICATE(CAST('D' AS VARCHAR(MAX)), 1048577))", tbl));
+        ds.commit();
+        list<auto> srows = ds.selectRows(sprintf("SELECT vm FROM %s ORDER BY id", tbl));
+        assertEq(4, srows.size(), "single LOB column over 4 rows");
+        assertEq(80000, srows[0].vm.size());
+        assertEq(NULL, srows[1].vm);
+        assertEq("", srows[2].vm);
+        assertEq(1048577, srows[3].vm.size());
+
+        # Stored procedure with VARCHAR(MAX) OUTPUT parameter (> 64 KiB)
+        # Note: MS SQL Server 2000+ does not return CS_PARAM_RESULT for language commands
+        # (see guide-sybasestoredprocs.dox.tmpl); verify via OUTPUT parameter + SELECT.
+        string oproc = proc + "_out";
+        ds.exec("IF OBJECT_ID('" + oproc + "', 'P') IS NOT NULL DROP PROCEDURE " + oproc);
+        on_exit {
+            try { ds.exec("IF OBJECT_ID('" + oproc + "', 'P') IS NOT NULL DROP PROCEDURE " + oproc); ds.commit(); } catch () {}
+        }
+        ds.exec(sprintf("CREATE PROCEDURE %s @out_val VARCHAR(MAX) OUTPUT AS BEGIN SET @out_val = REPLICATE(CAST('P' AS VARCHAR(MAX)), 100000); END", oproc));
+        ds.commit();
+        hash<auto> pres = ds.selectRow(sprintf("DECLARE @out_val VARCHAR(MAX); EXEC %s @out_val OUTPUT; SELECT @out_val AS out_val", oproc));
+        assertEq(Type::String, pres.out_val.type(), "VARCHAR(MAX) OUTPUT parameter returns string");
+        assertEq(100000, pres.out_val.size(), "VARCHAR(MAX) OUTPUT parameter > 64 KiB full length preserved");
+    }
+}

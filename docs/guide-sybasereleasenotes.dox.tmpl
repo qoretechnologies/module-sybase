@@ -5,6 +5,8 @@
     @tableofcontents
 
     @section sybase_1_6 sybase Driver Version 1.6
+    - in the \c freetds driver, values of more than 1 MiB are returned completely; before, they were cut without an
+      error (<a href="https://github.com/qoretechnologies/qore/issues/10442">issue 10442</a>)
     - @ref sybase_statements "SQLStatement::describe()" requires an executed result
       (<a href="https://github.com/qoretechnologies/qore/issues/10030">issue 10030</a>)
     - a rollback aborts an active native bulk load of the \c freetds driver instead of being refused, and the

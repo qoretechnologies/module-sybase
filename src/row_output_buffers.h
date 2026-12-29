@@ -59,6 +59,9 @@ class row_output_buffers
       ~row_output_buffers();
       void reset();
       output_value_buffer * insert(size_t size);
+      void insert_streamed() {
+          m_buffers.push_back(nullptr);
+      }
       output_value_buffer * operator[](size_t i) {
         return m_buffers.at(i);
       }
