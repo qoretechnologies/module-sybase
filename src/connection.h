@@ -168,6 +168,15 @@ public:
     DLLLOCAL QoreSybaseCancelHelper(CS_CONNECTION* conn);
     DLLLOCAL ~QoreSybaseCancelHelper();
 
+    //! Re-checks for a program interrupt after registerCancelCallback() and before the CT-Lib call starts.
+    /** Closes the window between an earlier interrupt check and callback registration; a small residual
+        window remains between this check and the start of the blocking call inside CT-Lib.
+        @return true if interrupted (an exception was raised in xsink)
+    */
+    DLLLOCAL bool checkCancel(ExceptionSink* xsink, const char* op = "executing TDS operation") const {
+        return qore_check_cancel(xsink, op);
+    }
+
     // Non-copyable
     QoreSybaseCancelHelper(const QoreSybaseCancelHelper&) = delete;
     QoreSybaseCancelHelper& operator=(const QoreSybaseCancelHelper&) = delete;

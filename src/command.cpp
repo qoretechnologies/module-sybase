@@ -510,6 +510,9 @@ void command::send(ExceptionSink *xsink) {
    {
       // Register cancel callback for interruptible execution
       QoreSybaseCancelHelper cancel_helper(m_conn.getConnection());
+      if (cancel_helper.checkCancel(xsink, "sending TDS command")) {
+         return;
+      }
       err = ct_send(m_cmd);
    }
 
@@ -544,6 +547,9 @@ bool command::fetch_row_into_buffers(ExceptionSink* xsink) {
    {
       // Register cancel callback for interruptible fetch
       QoreSybaseCancelHelper cancel_helper(m_conn.getConnection());
+      if (cancel_helper.checkCancel(xsink, "fetching TDS rows")) {
+         return -1;
+      }
       err = ct_fetch(m_cmd, CS_UNUSED, CS_UNUSED, CS_UNUSED, &rows_read);
    }
     //printd(5, "command::fetch_row_into_buffers() err: %d (CS_END_DATA: %d)\n", err, CS_END_DATA);
@@ -926,11 +932,20 @@ command::ResType command::read_next_result1(bool& disconnect, ExceptionSink* xsi
     }
 
     CS_INT result_type;
-    CS_RETCODE err;
+    CS_RETCODE err = CS_FAIL;
     {
         // Register cancel callback for interruptible results fetch
         QoreSybaseCancelHelper cancel_helper(m_conn.getConnection());
-        err = ct_results(m_cmd, &result_type);
+        if (!cancel_helper.checkCancel(xsink, "reading TDS results")) {
+            err = ct_results(m_cmd, &result_type);
+        }
+    }
+    if (*xsink) {
+        lastRes = RES_CANCELED;
+        if (cancelIntern()) {
+            disconnect = true;
+        }
+        return RES_ERROR;
     }
     //printf("command::read_next_result1 result: %d\n", err);
     switch (err) {
@@ -1826,6 +1841,9 @@ QoreValue command::read_streamed_value(unsigned col_idx, const CS_DATAFMT_EX& da
         CS_RETCODE rc;
         {
             QoreSybaseCancelHelper cancel_helper(m_conn.getConnection());
+            if (cancel_helper.checkCancel(xsink, "reading TDS column data")) {
+                return -1;
+            }
             rc = ct_get_data(m_cmd, col_idx + 1, chunk.data(), req_len, &outlen);
         }
         if (rc == CS_SUCCEED || rc == CS_END_ITEM || rc == CS_END_DATA) {

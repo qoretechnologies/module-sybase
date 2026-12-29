@@ -252,11 +252,16 @@ int connection::direct_execute(const char* sql_text, ExceptionSink* xsink) {
     {
         // Move cancel helper outside the loop for efficiency
         QoreSybaseCancelHelper cancel_helper(m_connection);
-        while (true) {
-            err = ct_results(cmd, &result_type);
-            if (err != CS_SUCCEED)
-                break;
+        if (!cancel_helper.checkCancel(xsink, "reading TDS results")) {
+            while (true) {
+                err = ct_results(cmd, &result_type);
+                if (err != CS_SUCCEED)
+                    break;
+            }
         }
+    }
+    if (*xsink) {
+        return -1;
     }
     canceller.Dismiss();
 
