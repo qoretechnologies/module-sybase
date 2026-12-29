@@ -1,0 +1,331 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+
+%modern
+
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%requires QUnit
+
+%exec-class SybaseResponseSizeTest
+
+public class SybaseResponseSizeTest inherits QUnit::Test {
+    private {
+        string connstr;
+    }
+
+    constructor() : Test("SybaseResponseSizeTest", "1.0") {
+        connstr = ENV.QORE_DB_CONNSTR_FREETDS ?? "freetds:test/test@mssql-local";
+
+        if (ENV.QORE_SYBASE_VMHWM_CHILD) {
+            runVmHwmChild(ENV.QORE_SYBASE_VMHWM_CHILD);
+            return;
+        }
+
+        addTestCase("option registration and validation", \testOptionValidation());
+        addTestCase("max_response_size boundaries: bound VARCHAR, streamed LOB, NVARCHAR(MAX), columnar", \testBoundaries());
+        addTestCase("multi-result cumulative budget and SQLStatement re-exec / lowered & raised limit", \testMultiResultAndStatement());
+        addTestCase("64 MiB LOB server-side TEXTSIZE cap bounds peak memory (VmHWM < 16 MiB) and limit back to 0", \testServerCapAndVmHwm());
+        addTestCase("SQLStatement open during ds.rollback/commit/close and DatasourcePool (no deadlock)", \testDatasourceLifecycle());
+
+        set_return_value(main());
+    }
+
+    private Datasource openDs(int limit = 0) {
+        Datasource ds(connstr);
+        if (limit > 0) {
+            ds.setOption("max_response_size", limit);
+        }
+        ds.open();
+        return ds;
+    }
+
+    private static int readVmHwmKiB() {
+        string status = ReadOnlyFile::readTextFile("/proc/self/status");
+        *list<string> m = (status =~ x/VmHWM:\s+(\d+)\s+kB/);
+        return m ? int(m[0]) : -1;
+    }
+
+    private runVmHwmChild(string mode) {
+        Datasource ds(connstr);
+        ds.setOption("max_response_size", 1048576);
+        ds.open();
+        on_exit ds.close();
+
+        # Warm up connection
+        ds.selectRow("SELECT 1 AS ok");
+        int before = readVmHwmKiB();
+
+        string sql = mode == "nvarchar"
+            ? "SELECT CAST(REPLICATE(CAST(N'A' AS NVARCHAR(MAX)), 67108864) AS NVARCHAR(MAX)) AS big"
+            : "SELECT CAST(REPLICATE(CAST('A' AS VARCHAR(MAX)), 67108864) AS VARCHAR(MAX)) AS big";
+        string err = "NONE";
+        try {
+            ds.selectRow(sql);
+        } catch (hash<ExceptionInfo> ex) {
+            err = ex.err;
+        }
+        int after = readVmHwmKiB();
+        printf("RESULT err=%s before=%d after=%d delta=%d\n", err, before, after, after - before);
+    }
+
+    testOptionValidation() {
+        hash<auto> opts = dbi_get_driver_options("freetds");
+        assertTrue(opts.hasKey("max_response_size"), "max_response_size registered");
+        assertFalse(opts.max_response_size.sensitive, "max_response_size not sensitive");
+        assertTrue(opts.max_response_size.showable, "max_response_size showable");
+
+        Datasource ds = openDs(0);
+        on_exit ds.close();
+
+        assertEq(0, ds.getOption("max_response_size"), "default max_response_size is 0");
+        ds.setOption("max_response_size", 4096);
+        assertEq(4096, ds.getOption("max_response_size"));
+        ds.setOption("max_response_size", "8192");
+        assertEq(8192, ds.getOption("max_response_size"));
+        ds.setOption("max_response_size", "  +1024  ");
+        assertEq(1024, ds.getOption("max_response_size"));
+        ds.setOption("max_response_size", 0);
+        assertEq(0, ds.getOption("max_response_size"));
+
+        foreach auto bad in (-1, "-5", "", "   ", "12abc", "3.14", "0x10", "99999999999999999999999", True, 1.5) {
+            assertThrows("TDS-OPTION-ERROR", sub () {
+                ds.setOption("max_response_size", bad);
+            }, NOTHING, sprintf("invalid max_response_size %y rejected", bad));
+        }
+    }
+
+    testBoundaries() {
+        Datasource ds = openDs(0);
+        on_exit {
+            try { ds.rollback(); } catch () {}
+            ds.close();
+        }
+
+        # Bound VARCHAR(100): 5 rows x (100 payload + 8 cell overhead) = 540 bytes
+        string sql5 = "SELECT REPLICATE('A', 100) AS s UNION ALL SELECT REPLICATE('A', 100) "
+            "UNION ALL SELECT REPLICATE('A', 100) UNION ALL SELECT REPLICATE('A', 100) "
+            "UNION ALL SELECT REPLICATE('A', 100)";
+        ds.setOption("max_response_size", 540);
+        list<auto> rows = ds.selectRows(sql5);
+        assertEq(5, rows.size(), "bound VARCHAR at exact boundary (540) succeeds");
+
+        ds.setOption("max_response_size", 539);
+        assertThrows("DBI:FREETDS:RESPONSE-SIZE-ERROR", "max_response_size.*539", sub () {
+            ds.selectRows(sql5);
+        }, NOTHING, "bound VARCHAR 1 byte over limit fails");
+
+        # Streamed LOB (VARCHAR(MAX), 200000 bytes -> 200008 bytes with cell overhead)
+        string sql_lob = "SELECT CAST(REPLICATE(CAST('L' AS VARCHAR(MAX)), 200000) AS VARCHAR(MAX)) AS lob";
+        ds.setOption("max_response_size", 200008);
+        hash<auto> lrow = ds.selectRow(sql_lob);
+        assertEq(200000, lrow.lob.size(), "streamed LOB at exact boundary (200008) succeeds");
+
+        ds.setOption("max_response_size", 200007);
+        assertThrows("DBI:FREETDS:RESPONSE-SIZE-ERROR", "max_response_size.*200007", sub () {
+            ds.selectRow(sql_lob);
+        }, NOTHING, "streamed LOB 1 byte over limit fails");
+
+        # NVARCHAR(MAX) of ASCII letters just over limit (100001 ASCII chars -> 100009 bytes) is REFUSED, never silently cut
+        string sql_nlob = "SELECT CAST(REPLICATE(CAST(N'N' AS NVARCHAR(MAX)), 100001) AS NVARCHAR(MAX)) AS nlob";
+        ds.setOption("max_response_size", 100008);
+        assertThrows("DBI:FREETDS:RESPONSE-SIZE-ERROR", "max_response_size.*100008", sub () {
+            ds.selectRow(sql_nlob);
+        }, NOTHING, "NVARCHAR(MAX) just over limit is refused and never silently truncated");
+
+        ds.setOption("max_response_size", 100009);
+        hash<auto> nlrow = ds.selectRow(sql_nlob);
+        assertEq(100001, nlrow.nlob.size(), "NVARCHAR(MAX) at exact boundary (100009) succeeds");
+
+        # Small limit ends a 3 MiB LOB and connection remains usable via ct_cancel()
+        ds.setOption("max_response_size", 256);
+        assertThrows("DBI:FREETDS:RESPONSE-SIZE-ERROR", "max_response_size.*256", sub () {
+            ds.selectRow("SELECT CAST(REPLICATE(CAST('Z' AS VARCHAR(MAX)), 3145728) AS VARCHAR(MAX)) AS big");
+        }, NOTHING, "small limit refuses 3 MiB LOB");
+        assertEq(1, ds.selectRow("SELECT 1 AS ok").ok, "connection remains usable after mid-LOB RESPONSE-SIZE-ERROR abort");
+
+        # Columnar fetch: 5 INT rows (4B + 8B = 12B each = 60B)
+        string sql_int5 = "SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5";
+        ds.setOption("max_response_size", 60);
+        ColumnarResult cr = ds.selectColumnar(sql_int5);
+        assertEq(5, cr.numRows(), "selectColumnar() at exact boundary (60) succeeds");
+
+        ds.setOption("max_response_size", 59);
+        assertThrows("DBI:FREETDS:RESPONSE-SIZE-ERROR", "max_response_size.*59", sub () {
+            ds.selectColumnar(sql_int5);
+        }, NOTHING, "selectColumnar() 1 byte over limit fails");
+    }
+
+    testMultiResultAndStatement() {
+        Datasource ds = openDs(0);
+        on_exit {
+            try { ds.rollback(); } catch () {}
+            ds.close();
+        }
+
+        # Multi-result batch: 2 result sets of 3 x (100 + 8) = 324 bytes each -> 648 bytes total
+        string multi_sql =
+            "SELECT REPLICATE('X', 100) AS v UNION ALL SELECT REPLICATE('X', 100) UNION ALL SELECT REPLICATE('X', 100); "
+            "SELECT REPLICATE('Y', 100) AS v UNION ALL SELECT REPLICATE('Y', 100) UNION ALL SELECT REPLICATE('Y', 100);";
+
+        ds.setOption("max_response_size", 400);
+        assertThrows("DBI:FREETDS:RESPONSE-SIZE-ERROR", "max_response_size.*400", sub () {
+            ds.select(multi_sql);
+        }, NOTHING, "multi-result batch cumulative sum exceeds 400-byte limit");
+
+        ds.setOption("max_response_size", 648);
+        hash<auto> multi = ds.select(multi_sql);
+        assertEq(2, multi.size(), "multi-result batch at exact cumulative boundary (648) succeeds");
+
+        # SQLStatement re-execution resets response_bytes
+        string sql5 = "SELECT REPLICATE('A', 100) AS s UNION ALL SELECT REPLICATE('A', 100) "
+            "UNION ALL SELECT REPLICATE('A', 100) UNION ALL SELECT REPLICATE('A', 100) "
+            "UNION ALL SELECT REPLICATE('A', 100)";
+        ds.setOption("max_response_size", 600);
+        SQLStatement stmt(ds);
+        stmt.prepare(sql5);
+        stmt.exec();
+        assertEq(5, stmt.fetchRows(-1).size(), "first SQLStatement exec succeeds");
+        stmt.exec();
+        assertEq(5, stmt.fetchRows(-1).size(), "second SQLStatement exec resets budget and succeeds");
+        stmt.close();
+
+        # Lowering max_response_size on an open SQLStatement below already-fetched bytes (no underflow)
+        ds.setOption("max_response_size", 500);
+        SQLStatement stmt2(ds);
+        stmt2.prepare(sql5);
+        stmt2.exec();
+        assertEq(2, stmt2.fetchRows(2).size(), "fetch 2 rows (216 bytes) within 500-byte limit");
+        ds.setOption("max_response_size", 100);
+        assertThrows("DBI:FREETDS:RESPONSE-SIZE-ERROR", "max_response_size.*100", sub () {
+            stmt2.fetchRows(1);
+        }, NOTHING, "lowering max_response_size below already-fetched bytes refuses next row without underflow");
+        stmt2.close();
+
+        # Raising max_response_size on an open SQLStatement with a streamed LOB keeps sent_limit
+        # so a server-capped LOB is refused rather than returned truncated
+        ds.setOption("max_response_size", 200);
+        SQLStatement stmt3(ds);
+        stmt3.prepare(
+            "SELECT CAST(REPLICATE(CAST('S' AS VARCHAR(MAX)), 50) AS VARCHAR(MAX)) AS v "
+            "UNION ALL "
+            "SELECT CAST(REPLICATE(CAST('L' AS VARCHAR(MAX)), 10000) AS VARCHAR(MAX)) AS v"
+        );
+        stmt3.exec();
+        list<auto> first = stmt3.fetchRows(1);
+        assertEq(50, first[0].v.size(), "first small streamed LOB row succeeds within 200-byte limit");
+        ds.setOption("max_response_size", 50000);
+        assertThrows("DBI:FREETDS:RESPONSE-SIZE-ERROR", "max_response_size.*200", sub () {
+            stmt3.fetchRows(1);
+        }, NOTHING, "raising max_response_size on open statement refuses server-capped LOB rather than cutting it");
+        stmt3.close();
+    }
+
+    testServerCapAndVmHwm() {
+        # Limit set back to 0 restores CS_OPT_TEXTSIZE = INT_MAX so 3 MiB value returns completely
+        {
+            Datasource ds = openDs(1024);
+            on_exit ds.close();
+            assertThrows("DBI:FREETDS:RESPONSE-SIZE-ERROR", sub () {
+                ds.selectRow("SELECT CAST(REPLICATE(CAST('A' AS VARCHAR(MAX)), 10000) AS VARCHAR(MAX)) AS v");
+            });
+            ds.setOption("max_response_size", 0);
+            hash<auto> big = ds.selectRow("SELECT CAST(REPLICATE(CAST('B' AS VARCHAR(MAX)), 3145728) AS VARCHAR(MAX)) AS v");
+            assertEq(3145728, big.v.size(), "setting max_response_size back to 0 returns full 3 MiB value");
+        }
+
+        # L1: changing max_response_size after server killed the session reconnects cleanly
+        {
+            Datasource ds = openDs(0);
+            on_exit ds.close();
+            int spid = ds.selectRow("SELECT @@SPID AS spid").spid;
+            ds.commit();
+            Datasource killer = openDs(0);
+            on_exit {
+                try { killer.rollback(); } catch () {}
+                killer.close();
+            }
+            killer.execRaw(sprintf("COMMIT; SET IMPLICIT_TRANSACTIONS OFF; KILL %d", spid));
+            # change max_response_size so syncTextsize() runs ct_options() on the killed connection
+            ds.setOption("max_response_size", 2048);
+            assertEq(1, ds.selectRow("SELECT 1 AS ok").ok, "changed max_response_size reconnects after killed session");
+        }
+
+        # VmHWM check on Linux in child processes for 64 MiB VARCHAR(MAX) and NVARCHAR(MAX) with 1 MiB limit
+        if (!is_file("/proc/self/status")) {
+            return;
+        }
+        string qore_bin = ENV.QORE_BIN ?? "qore";
+        string script = get_script_path();
+        foreach string mode in (("varchar", "nvarchar")) {
+            string cmd = sprintf("QORE_SYBASE_VMHWM_CHILD=%s %s %s", mode, qore_bin, script);
+            string out = backquote(cmd);
+            *list<string> m = (out =~ x/RESULT err=(\S+) before=(\d+) after=(\d+) delta=(-?\d+)/);
+            assertTrue(exists m, sprintf("VmHWM child (%s) produced result: %y", mode, trim(out)));
+            assertEq("DBI:FREETDS:RESPONSE-SIZE-ERROR", m[0], sprintf("64 MiB %s with 1 MiB limit refused", mode));
+            int delta_kib = int(m[3]);
+            assertLt(16384, delta_kib, sprintf("64 MiB %s VmHWM growth (%d KiB) < 16 MiB", mode, delta_kib));
+        }
+    }
+
+    testDatasourceLifecycle() {
+        # Verify open SQLStatement across ds.rollback(), ds.commit(), ds.close(), and DatasourcePool (no deadlock)
+        {
+            Queue done();
+            background sub () {
+                Datasource ds = openDs(0);
+                SQLStatement stmt(ds);
+                stmt.prepare("SELECT 1 AS a UNION ALL SELECT 2");
+                stmt.exec();
+                stmt.next();
+                ds.rollback();
+                ds.close();
+                done.push("ok");
+            }();
+            assertEq("ok", done.get(5s), "ds.rollback() with open SQLStatement did not deadlock");
+        }
+        {
+            Queue done();
+            background sub () {
+                Datasource ds = openDs(0);
+                SQLStatement stmt(ds);
+                stmt.prepare("SELECT 1 AS a UNION ALL SELECT 2");
+                stmt.exec();
+                stmt.next();
+                ds.commit();
+                ds.close();
+                done.push("ok");
+            }();
+            assertEq("ok", done.get(5s), "ds.commit() with open SQLStatement did not deadlock");
+        }
+        {
+            Queue done();
+            background sub () {
+                Datasource ds = openDs(0);
+                SQLStatement stmt(ds);
+                stmt.prepare("SELECT 1 AS a UNION ALL SELECT 2");
+                stmt.exec();
+                stmt.next();
+                try {
+                    ds.close();
+                    done.push("ok");
+                } catch (hash<ExceptionInfo> ex) {
+                    done.push(ex.err);
+                }
+            }();
+            assertEq("DATASOURCE-TRANSACTION-EXCEPTION", done.get(5s), "ds.close() with open SQLStatement did not deadlock");
+        }
+        {
+            Queue done();
+            background sub () {
+                DatasourcePool dsp(connstr);
+                SQLStatement stmt(dsp);
+                stmt.prepare("SELECT 1 AS a UNION ALL SELECT 2");
+                stmt.exec();
+                stmt.next();
+                dsp.rollback();
+                done.push("ok");
+            }();
+            assertEq("ok", done.get(5s), "DatasourcePool::rollback() with open SQLStatement did not deadlock");
+        }
+    }
+}

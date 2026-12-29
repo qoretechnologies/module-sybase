@@ -474,7 +474,8 @@ static std::string get_placeholder_at(const Placeholders *ph, size_t i) {
    return ph->at(i);
 }
 
-command::command(connection& conn, ExceptionSink* xsink) : m_conn(conn), m_cmd(0), rowcount(-1), lastRes(RES_NONE) {
+command::command(connection& conn, ExceptionSink* xsink)
+    : m_conn(conn), m_cmd(0), rowcount(-1), lastRes(RES_NONE), sent_limit(conn.getMaxResponseSize()) {
    CS_RETCODE err = ct_cmd_alloc(m_conn.getConnection(), &m_cmd);
    if (err != CS_SUCCEED) {
       xsink->raiseException("TDS-EXEC-EXCEPTION", "Sybase call ct_cmd_alloc() failed with error %d", (int)err);
@@ -1687,7 +1688,104 @@ QoreValue command::getNumber(const char* str, size_t len) {
     return new QoreNumberNode(str);
 }
 
+int64 command::effective_response_limit(bool streamed) const {
+    int64 live_limit = m_conn.getMaxResponseSize();
+    if (streamed && sent_limit > 0) {
+        return (live_limit > 0) ? std::min(live_limit, sent_limit) : sent_limit;
+    }
+    return live_limit;
+}
+
+int command::account_response_bytes(size_t bytes, ExceptionSink* xsink, bool streamed) {
+    int64 limit = effective_response_limit(streamed);
+    if (limit <= 0) {
+        return 0;
+    }
+    size_t ulimit = static_cast<size_t>(limit);
+    if (response_bytes >= ulimit || bytes > ulimit - response_bytes) {
+        xsink->raiseException(
+#ifdef SYBASE
+            "DBI:SYBASE:RESPONSE-SIZE-ERROR",
+#else
+            "DBI:FREETDS:RESPONSE-SIZE-ERROR",
+#endif
+            "query response size exceeded the configured max_response_size limit of " QLLD " bytes",
+            limit);
+        return -1;
+    }
+    response_bytes += bytes;
+    return 0;
+}
+
+static size_t get_bound_cell_size(const CS_DATAFMT_EX& datafmt, const output_value_buffer& buffer) {
+    if (buffer.indicator == -1) {
+        return 0;
+    }
+    switch (datafmt.datatype) {
+        case CS_LONGCHAR_TYPE:
+        case CS_VARCHAR_TYPE:
+        case CS_TEXT_TYPE:
+            return buffer.value_len > 0 ? static_cast<size_t>(buffer.value_len - 1) : 0;
+
+        case CS_CHAR_TYPE: {
+            size_t slen = buffer.value_len > 0 ? static_cast<size_t>(buffer.value_len) : 0;
+            if (need_trim(datafmt)) {
+                const CS_CHAR* value = static_cast<const CS_CHAR*>(buffer.value);
+                while (slen && value[slen - 1] == ' ') {
+                    --slen;
+                }
+            }
+            return slen;
+        }
+
+        case CS_VARBINARY_TYPE:
+        case CS_BINARY_TYPE:
+        case CS_LONGBINARY_TYPE:
+        case CS_IMAGE_TYPE:
+            return buffer.value_len > 0 ? static_cast<size_t>(buffer.value_len) : 0;
+
+        case CS_TINYINT_TYPE:
+            return buffer.value_len > 0 ? static_cast<size_t>(buffer.value_len) : sizeof(CS_TINYINT);
+        case CS_SMALLINT_TYPE:
+            return buffer.value_len > 0 ? static_cast<size_t>(buffer.value_len) : sizeof(CS_SMALLINT);
+        case CS_INT_TYPE:
+            return buffer.value_len > 0 ? static_cast<size_t>(buffer.value_len) : sizeof(CS_INT);
+#ifdef CS_BIGINT_TYPE
+        case CS_BIGINT_TYPE:
+            return buffer.value_len > 0 ? static_cast<size_t>(buffer.value_len) : sizeof(int64);
+#endif
+        case CS_REAL_TYPE:
+            return buffer.value_len > 0 ? static_cast<size_t>(buffer.value_len) : sizeof(CS_REAL);
+        case CS_FLOAT_TYPE:
+            return buffer.value_len > 0 ? static_cast<size_t>(buffer.value_len) : sizeof(CS_FLOAT);
+        case CS_BIT_TYPE:
+            return buffer.value_len > 0 ? static_cast<size_t>(buffer.value_len) : sizeof(CS_BIT);
+        case CS_DATETIME_TYPE:
+            return buffer.value_len > 0 ? static_cast<size_t>(buffer.value_len) : sizeof(CS_DATETIME);
+        case CS_DATETIME4_TYPE:
+            return buffer.value_len > 0 ? static_cast<size_t>(buffer.value_len) : sizeof(CS_DATETIME4);
+#ifdef CS_BIGDATETIME_TYPE
+        case CS_BIGDATETIME_TYPE:
+            return buffer.value_len > 0 ? static_cast<size_t>(buffer.value_len) : sizeof(uint64_t);
+#endif
+#ifdef CS_BIGTIME_TYPE
+        case CS_BIGTIME_TYPE:
+            return buffer.value_len > 0 ? static_cast<size_t>(buffer.value_len) : sizeof(uint64_t);
+#endif
+#ifdef CS_DATE_TYPE
+        case CS_DATE_TYPE:
+            return buffer.value_len > 0 ? static_cast<size_t>(buffer.value_len) : sizeof(unsigned);
+#endif
+        default:
+            return buffer.value_len > 0 ? static_cast<size_t>(buffer.value_len) : 0;
+    }
+}
+
 QoreValue command::read_streamed_value(unsigned col_idx, const CS_DATAFMT_EX& datafmt, ExceptionSink* xsink) {
+    if (account_response_bytes(8, xsink, true)) {
+        return QoreValue();
+    }
+
     bool is_binary = false;
     switch (datafmt.datatype) {
         case CS_VARBINARY_TYPE:
@@ -1714,14 +1812,27 @@ QoreValue command::read_streamed_value(unsigned col_idx, const CS_DATAFMT_EX& da
         if (qore_check_cancel(xsink, "streaming Sybase/FreeTDS LOB column")) {
             return QoreValue();
         }
+        CS_INT req_len = LOB_STREAM_CHUNK_SIZE;
+        int64 limit = effective_response_limit(true);
+        if (limit > 0) {
+            size_t ulimit = static_cast<size_t>(limit);
+            size_t rem = response_bytes < ulimit ? (ulimit - response_bytes) : 0;
+            size_t capped = rem < static_cast<size_t>(LOB_STREAM_CHUNK_SIZE)
+                ? (rem + 1)
+                : static_cast<size_t>(LOB_STREAM_CHUNK_SIZE);
+            req_len = static_cast<CS_INT>(capped);
+        }
         CS_INT outlen = 0;
         CS_RETCODE rc;
         {
             QoreSybaseCancelHelper cancel_helper(m_conn.getConnection());
-            rc = ct_get_data(m_cmd, col_idx + 1, chunk.data(), LOB_STREAM_CHUNK_SIZE, &outlen);
+            rc = ct_get_data(m_cmd, col_idx + 1, chunk.data(), req_len, &outlen);
         }
         if (rc == CS_SUCCEED || rc == CS_END_ITEM || rc == CS_END_DATA) {
             if (outlen > 0) {
+                if (account_response_bytes(static_cast<size_t>(outlen), xsink, true)) {
+                    return QoreValue();
+                }
                 if (is_binary) {
                     bin->append(chunk.data(), static_cast<size_t>(outlen));
                 } else {
@@ -1772,6 +1883,10 @@ QoreValue command::get_value(unsigned col_idx, const CS_DATAFMT_EX& datafmt,
     }
     assert(buffer_ptr);
     const output_value_buffer& buffer = *buffer_ptr;
+    size_t cell_size = get_bound_cell_size(datafmt, buffer);
+    if (account_response_bytes(8 + cell_size, xsink, false)) {
+        return QoreValue();
+    }
     if (buffer.indicator == -1) { // SQL NULL
         return null();
     }
@@ -1785,8 +1900,7 @@ QoreValue command::get_value(unsigned col_idx, const CS_DATAFMT_EX& datafmt,
             CS_CHAR* value = (CS_CHAR*)(buffer.value);
 
             // copy the value to a null-terminated string for processing
-            size_t slen = buffer.value_len > 0 ? static_cast<size_t>(buffer.value_len - 1) : 0;
-            QoreString tmp((const char*)value, slen);
+            QoreString tmp((const char*)value, cell_size);
 
 #ifdef SYBASE
             if (need_trim(datafmt))
@@ -1805,9 +1919,7 @@ QoreValue command::get_value(unsigned col_idx, const CS_DATAFMT_EX& datafmt,
             CS_CHAR* value = (CS_CHAR*)(buffer.value);
 
             // copy the value to a null-terminated string for processing
-            QoreString tmp((const char*)value, buffer.value_len);
-            if (need_trim(datafmt))
-                tmp.trim_trailing(' ');
+            QoreString tmp((const char*)value, cell_size);
 
             if (is_number(datafmt) && m_conn.getNumeric() != connection::OPT_NUM_STRING)
                 return getNumber(tmp.c_str(), tmp.size());
@@ -1822,14 +1934,16 @@ QoreValue command::get_value(unsigned col_idx, const CS_DATAFMT_EX& datafmt,
         case CS_LONGBINARY_TYPE:
         case CS_IMAGE_TYPE: {
             CS_BINARY* value = (CS_BINARY*)(buffer.value);
-            int size = buffer.value_len;
-            void* block = malloc(size);
+            if (!cell_size) {
+                return new BinaryNode;
+            }
+            void* block = malloc(cell_size);
             if (!block) {
                 xsink->outOfMemory();
                 return 0;
             }
-            memcpy(block, value, size);
-            return new BinaryNode(block, size);
+            memcpy(block, value, cell_size);
+            return new BinaryNode(block, cell_size);
         }
 
         case CS_TINYINT_TYPE: {
@@ -1971,8 +2085,15 @@ QoreColumnarResult* command::read_columnar(const Placeholders* ph, int cnt, Exce
             const output_value_buffer& buff = *buff_ptr;
 
             if (buff.indicator == -1) {
+                if (account_response_bytes(8, xsink, false)) {
+                    return nullptr;
+                }
                 builder.appendNull();
                 continue;
+            }
+
+            if (account_response_bytes(8 + get_bound_cell_size(descriptions[i], buff), xsink, false)) {
+                return nullptr;
             }
 
             switch (descriptions[i].datatype) {
