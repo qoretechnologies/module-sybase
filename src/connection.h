@@ -340,6 +340,8 @@ public:
     DLLLOCAL int setOption(const char* opt, QoreValue val, ExceptionSink* xsink);
     DLLLOCAL QoreValue getOption(const char* opt);
 
+    DLLLOCAL int64 getMaxResponseSize() const { return max_response_size; }
+
     DLLLOCAL int getNumeric() const { return numeric_support; }
 
     // issue #4710: returns true if the server was positively identified as MS SQL Server
@@ -372,6 +374,11 @@ private:
     bool chained_mode_known = false;
     int numeric_support = OPT_NUM_OPTIMAL;
     int64 login_timeout = 60;
+    int64 max_response_size = 0;
+#ifdef FREETDS
+    CS_INT active_textsize = 2147483647;
+    DLLLOCAL int syncTextsize(ExceptionSink* xsink);
+#endif
     const AbstractQoreZoneInfo* server_tz = nullptr;
     bool optimized_date_binds = false;
 #ifndef SYBASE
@@ -400,6 +407,7 @@ private:
 
 constexpr const char* SYBASE_OPT_OPTIMIZED_DATE_BINDS = "optimized-date-binds";
 constexpr const char* SYBASE_OPT_LOGIN_TIMEOUT = "login-timeout";
+constexpr const char* SYBASE_OPT_MAX_RESPONSE_SIZE = "max_response_size";
 #ifndef SYBASE
 // issue #4321: option to set the TDS protocol version programmatically for ad-hoc
 // connections without requiring a freetds.conf entry

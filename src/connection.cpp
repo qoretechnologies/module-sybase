@@ -70,6 +70,64 @@ static int parse_login_timeout(QoreValue value, CS_INT& timeout, ExceptionSink* 
     return 0;
 }
 
+static int parse_max_response_size(QoreValue value, int64& out, ExceptionSink* xsink) {
+    qore_type_t t = value.getType();
+    if (t == NT_INT) {
+        int64 v = value.getAsBigInt();
+        if (v < 0) {
+            xsink->raiseException("TDS-OPTION-ERROR",
+                "'max_response_size' must be a non-negative integer (got " QLLD ")", v);
+            return -1;
+        }
+        out = v;
+        return 0;
+    }
+    if (t == NT_STRING) {
+        const QoreStringNode* s = value.get<const QoreStringNode>();
+        const char* p = s->c_str();
+        const char* end = p + s->size();
+        while (p < end && isspace(static_cast<unsigned char>(*p))) {
+            ++p;
+        }
+        while (end > p && isspace(static_cast<unsigned char>(*(end - 1)))) {
+            --end;
+        }
+        if (p == end) {
+            xsink->raiseException("TDS-OPTION-ERROR", "'max_response_size' must be a non-negative integer");
+            return -1;
+        }
+        if (*p == '+') {
+            ++p;
+        }
+        if (p == end) {
+            xsink->raiseException("TDS-OPTION-ERROR", "'max_response_size' must be a non-negative integer");
+            return -1;
+        }
+        uint64_t acc = 0;
+        const uint64_t max_i64 = static_cast<uint64_t>(LLONG_MAX);
+        for (; p < end; ++p) {
+            unsigned char ch = static_cast<unsigned char>(*p);
+            if (ch < '0' || ch > '9') {
+                xsink->raiseException("TDS-OPTION-ERROR",
+                    "'max_response_size' must be a non-negative base-10 integer");
+                return -1;
+            }
+            uint64_t d = static_cast<uint64_t>(ch - '0');
+            if (acc > (max_i64 - d) / 10) {
+                xsink->raiseException("TDS-OPTION-ERROR",
+                    "'max_response_size' integer value overflows 64-bit signed integer");
+                return -1;
+            }
+            acc = acc * 10 + d;
+        }
+        out = static_cast<int64>(acc);
+        return 0;
+    }
+    xsink->raiseException("TDS-OPTION-ERROR",
+        "'max_response_size' must be a non-negative integer (got type '%s')", value.getTypeName());
+    return -1;
+}
+
 #ifdef SYBASE
 // to serialize calls to ct_init() and ct_exit()
 QoreThreadLock ct_lock;
@@ -222,9 +280,38 @@ bool connection::ping() const {
     return (rc == CS_SUCCEED) && (up == CS_CONSTAT_CONNECTED);
 }
 
+#ifdef FREETDS
+int connection::syncTextsize(ExceptionSink* xsink) {
+    CS_INT target = 2147483647;
+    if (max_response_size > 0) {
+        // factor 2 because SQL Server counts UTF-16 bytes for NVARCHAR(MAX), so a server-truncated
+        // value always decodes to > max_response_size UTF-8 bytes and is refused rather than silently cut
+        constexpr int64 max_half = (static_cast<int64>(2147483647) / 2) - 1;
+        if (max_response_size <= max_half) {
+            target = static_cast<CS_INT>(2 * (max_response_size + 1));
+        }
+    }
+    if (target == active_textsize) {
+        return 0;
+    }
+    CS_RETCODE ret = ct_options(m_connection, CS_SET, CS_OPT_TEXTSIZE, &target, CS_UNUSED, 0);
+    if (ret != CS_SUCCEED) {
+        do_exception(xsink, "TDS-EXEC-ERROR", "ct_options(CS_OPT_TEXTSIZE) failed");
+        return -1;
+    }
+    active_textsize = target;
+    return 0;
+}
+#endif
+
 command* connection::setupCommand(const QoreString* cmd_text, const QoreListNode* args, bool raw,
         ExceptionSink* xsink) {
     while (true) {
+#ifdef FREETDS
+        if (syncTextsize(xsink)) {
+            return nullptr;
+        }
+#endif
         std::unique_ptr<sybase_query> query(new sybase_query);
         if (!raw) {
             if (query->init(cmd_text, args, isMsSql(), xsink))
@@ -907,6 +994,9 @@ int connection::init(const char* username,
     if (ret != CS_SUCCEED) {
         do_exception(xsink, "TDS-INIT-ERROR", "ct_options(CS_OPT_TEXTSIZE) failed");
     }
+#ifdef FREETDS
+    active_textsize = cs_size;
+#endif
 
     // Set default type of string representation of DATETIME to long (like Jan 1 1990 12:32:55:0000 PM)
     // Without this some routines in conversions.cpp would fail.
@@ -1281,6 +1371,14 @@ DLLLOCAL int connection::setOption(const char* opt, QoreValue val, ExceptionSink
         login_timeout = val.getAsBigInt();
         return 0;
     }
+    if (!strcasecmp(opt, SYBASE_OPT_MAX_RESPONSE_SIZE)) {
+        int64 limit = 0;
+        if (parse_max_response_size(val, limit, xsink)) {
+            return -1;
+        }
+        max_response_size = limit;
+        return 0;
+    }
     if (!strcasecmp(opt, DBI_OPT_NUMBER_OPT)) {
         numeric_support = OPT_NUM_OPTIMAL;
         return 0;
@@ -1331,6 +1429,9 @@ DLLLOCAL int connection::setOption(const char* opt, QoreValue val, ExceptionSink
 DLLLOCAL QoreValue connection::getOption(const char* opt) {
     if (!strcasecmp(opt, SYBASE_OPT_LOGIN_TIMEOUT)) {
         return login_timeout;
+    }
+    if (!strcasecmp(opt, SYBASE_OPT_MAX_RESPONSE_SIZE)) {
+        return max_response_size;
     }
     if (!strcasecmp(opt, DBI_OPT_NUMBER_OPT)) {
         return numeric_support == OPT_NUM_OPTIMAL;

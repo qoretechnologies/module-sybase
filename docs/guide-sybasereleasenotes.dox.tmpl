@@ -5,6 +5,8 @@
     @tableofcontents
 
     @section sybase_1_6 sybase Driver Version 1.6
+    - added the \c "max_response_size" option to cap the cumulative response size per statement execution, raising
+      \c DBI:FREETDS:RESPONSE-SIZE-ERROR / \c DBI:SYBASE:RESPONSE-SIZE-ERROR when exceeded (see @ref sybaseoptionsguide)
     - in the \c freetds driver, values of more than 1 MiB are returned completely; before, they were cut without an
       error (<a href="https://github.com/qoretechnologies/qore/issues/10442">issue 10442</a>)
     - @ref sybase_statements "SQLStatement::describe()" requires an executed result

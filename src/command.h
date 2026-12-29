@@ -240,6 +240,10 @@ private:
 
     Columns colinfo;
     row_output_buffers out_buffers;
+    //! cumulative response bytes accounted for this command execution
+    size_t response_bytes = 0;
+    //! max_response_size active when this command was sent (bounds streamed LOBs if raised while open)
+    int64 sent_limit = 0;
 
     DLLLOCAL int retr_colinfo(ExceptionSink* xsink);
 
@@ -263,6 +267,8 @@ private:
     DLLLOCAL QoreHashNode* output_buffers_to_hash(const Placeholders* ph, ExceptionSink* xsink);
     DLLLOCAL QoreValue get_value(unsigned col_idx, const CS_DATAFMT_EX& datafmt, const output_value_buffer* buffer, ExceptionSink* xsink);
     DLLLOCAL QoreValue read_streamed_value(unsigned col_idx, const CS_DATAFMT_EX& datafmt, ExceptionSink* xsink);
+    DLLLOCAL int64 effective_response_limit(bool streamed) const;
+    DLLLOCAL int account_response_bytes(size_t bytes, ExceptionSink* xsink, bool streamed = false);
 
     //! columns with server maxlength above this threshold are streamed via ct_get_data() instead of ct_bind()
     static constexpr CS_INT LOB_STREAM_THRESHOLD = 65536;

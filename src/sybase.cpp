@@ -408,6 +408,14 @@ static void sybase_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink)
     };
     register_plain_option(SYBASE_OPT_LOGIN_TIMEOUT, "login timeout in seconds; defaults to 60; 0 disables "
         "the timeout; takes effect on the next connection", bigIntTypeInfo);
+    register_plain_option(SYBASE_OPT_MAX_RESPONSE_SIZE, "maximum cumulative response size in bytes per statement "
+        "execution (payload bytes plus 8 bytes per cell); 0 disables the limit (default); exceeding the limit raises "
+#ifdef SYBASE
+        "DBI:SYBASE:RESPONSE-SIZE-ERROR",
+#else
+        "DBI:FREETDS:RESPONSE-SIZE-ERROR",
+#endif
+        bigIntTypeInfo);
 
     register_plain_option(DBI_OPT_NUMBER_OPT, "when set, numeric/decimal values are returned as integers if "
         "possible, otherwise as arbitrary-precision number values; the argument is ignored; setting this option "
