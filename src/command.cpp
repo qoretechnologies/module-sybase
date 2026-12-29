@@ -1392,6 +1392,47 @@ int command::get_row_description(row_result_t &result, unsigned column_count, Ex
 
         datafmt.origin_datatype = datafmt.datatype;
         datafmt.origin_maxlength = datafmt.maxlength;
+        datafmt.streamed = false;
+
+        bool is_streamable_type = false;
+        switch (datafmt.datatype) {
+            case CS_CHAR_TYPE:
+            case CS_VARCHAR_TYPE:
+            case CS_LONGCHAR_TYPE:
+            case CS_TEXT_TYPE:
+            case CS_UNICHAR_TYPE:
+#ifdef CS_UNITEXT_TYPE
+            case CS_UNITEXT_TYPE:
+#endif
+#ifdef CS_XML_TYPE
+            case CS_XML_TYPE:
+#endif
+            case CS_BINARY_TYPE:
+            case CS_VARBINARY_TYPE:
+            case CS_LONGBINARY_TYPE:
+            case CS_IMAGE_TYPE:
+                is_streamable_type = true;
+                break;
+            default:
+                break;
+        }
+
+        if (is_streamable_type && (datafmt.origin_maxlength > LOB_STREAM_THRESHOLD || datafmt.origin_maxlength < 0)) {
+            datafmt.streamed = true;
+            if (datafmt.datatype == CS_UNICHAR_TYPE
+#ifdef CS_UNITEXT_TYPE
+                || datafmt.datatype == CS_UNITEXT_TYPE
+#endif
+            ) {
+                datafmt.datatype = CS_TEXT_TYPE;
+            }
+#ifdef CS_XML_TYPE
+            else if (datafmt.datatype == CS_XML_TYPE) {
+                datafmt.datatype = CS_LONGCHAR_TYPE;
+            }
+#endif
+            datafmt.format = CS_FMT_UNUSED;
+        } else {
         switch (datafmt.datatype) {
             // we map DECIMAL types to strings so we have no conversion to do
             case CS_DECIMAL_TYPE:
@@ -1442,10 +1483,11 @@ int command::get_row_description(row_result_t &result, unsigned column_count, Ex
                 datafmt.format = CS_FMT_UNUSED;
                 break;
         }
+        }
 
-        printd(5, "command::get_row_description(): name=%s type=%d usertype=%d maxlength=%d\n",
+        printd(5, "command::get_row_description(): name=%s type=%d usertype=%d maxlength=%d streamed=%d\n",
             m_conn.maskMessage(datafmt.name).c_str(),
-            datafmt.datatype, datafmt.usertype, datafmt.maxlength);
+            datafmt.datatype, datafmt.usertype, datafmt.maxlength, (int)datafmt.streamed);
 
         result.push_back(datafmt);
     }
@@ -1456,6 +1498,10 @@ int command::setup_output_buffers(const row_result_t& input_row_descriptions, ro
         ExceptionSink* xsink) {
     buffers.reset();
     for (unsigned i = 0, n = input_row_descriptions.size(); i != n; ++i) {
+        if (input_row_descriptions[i].streamed) {
+            buffers.insert_streamed();
+            continue;
+        }
         unsigned size = input_row_descriptions[i].maxlength;
         output_value_buffer *out = buffers.insert(size);
 
@@ -1476,8 +1522,7 @@ int command::append_buffers_to_list(row_result_t &column_info, row_output_buffer
     for (unsigned i = 0, n = column_info.size(); i != n; ++i) {
         hi.next();
 
-        const output_value_buffer& buff = *all_buffers[i];
-        QoreValue value = get_value(column_info[i], buff, xsink);
+        QoreValue value = get_value(i, column_info[i], all_buffers[i], xsink);
         if (xsink->isException()) {
             value.discard(xsink);
             return -1;
@@ -1495,9 +1540,7 @@ QoreHashNode *command::output_buffers_to_hash(const Placeholders *ph, ExceptionS
     ReferenceHolder<QoreHashNode> result(new QoreHashNode, xsink);
 
     for (unsigned i = 0, n = column_info.size(); i != n; ++i) {
-        const output_value_buffer& buff = *out_buffers[i];
-
-        ValueHolder value(get_value(column_info[i], buff, xsink), xsink);
+        ValueHolder value(get_value(i, column_info[i], out_buffers[i], xsink), xsink);
 
         if (*xsink) return 0;
 
@@ -1594,7 +1637,84 @@ QoreValue command::getNumber(const char* str, size_t len) {
     return new QoreNumberNode(str);
 }
 
-QoreValue command::get_value(const CS_DATAFMT_EX& datafmt, const output_value_buffer& buffer, ExceptionSink* xsink) {
+QoreValue command::read_streamed_value(unsigned col_idx, const CS_DATAFMT_EX& datafmt, ExceptionSink* xsink) {
+    bool is_binary = false;
+    switch (datafmt.datatype) {
+        case CS_VARBINARY_TYPE:
+        case CS_BINARY_TYPE:
+        case CS_LONGBINARY_TYPE:
+        case CS_IMAGE_TYPE:
+            is_binary = true;
+            break;
+        default:
+            break;
+    }
+
+    std::vector<char> chunk(LOB_STREAM_CHUNK_SIZE);
+    SimpleRefHolder<BinaryNode> bin;
+    SimpleRefHolder<QoreStringNode> str;
+    if (is_binary) {
+        bin = new BinaryNode;
+    } else {
+        str = new QoreStringNode(m_conn.getEncoding());
+    }
+
+    size_t total_bytes = 0;
+    while (true) {
+        if (qore_check_cancel(xsink, "streaming Sybase/FreeTDS LOB column")) {
+            return QoreValue();
+        }
+        CS_INT outlen = 0;
+        CS_RETCODE rc;
+        {
+            QoreSybaseCancelHelper cancel_helper(m_conn.getConnection());
+            rc = ct_get_data(m_cmd, col_idx + 1, chunk.data(), LOB_STREAM_CHUNK_SIZE, &outlen);
+        }
+        if (rc == CS_SUCCEED || rc == CS_END_ITEM || rc == CS_END_DATA) {
+            if (outlen > 0) {
+                if (is_binary) {
+                    bin->append(chunk.data(), static_cast<size_t>(outlen));
+                } else {
+                    str->concat(chunk.data(), static_cast<size_t>(outlen));
+                }
+                total_bytes += static_cast<size_t>(outlen);
+            }
+            if (rc == CS_END_ITEM || rc == CS_END_DATA) {
+                break;
+            }
+            continue;
+        }
+        if (rc == CS_CANCELED) {
+            if (!*xsink) {
+                m_conn.do_exception(xsink, "TDS-EXEC-EXCEPTION", "ct_get_data() canceled on column %u", col_idx + 1);
+            }
+            return QoreValue();
+        }
+        m_conn.do_exception(xsink, "TDS-EXEC-EXCEPTION", "ct_get_data() failed with error %d on column %u",
+            (int)rc, col_idx + 1);
+        return QoreValue();
+    }
+
+    if (total_bytes == 0) {
+        CS_IODESC iodesc;
+        memset(&iodesc, 0, sizeof(iodesc));
+        if (ct_data_info(m_cmd, CS_GET, col_idx + 1, &iodesc) == CS_SUCCEED && iodesc.total_txtlen == -1) {
+            return null();
+        }
+    }
+
+    if (is_binary) {
+        return bin.release();
+    }
+    return str.release();
+}
+
+QoreValue command::get_value(unsigned col_idx, const CS_DATAFMT_EX& datafmt, const output_value_buffer* buffer_ptr, ExceptionSink* xsink) {
+    if (datafmt.streamed) {
+        return read_streamed_value(col_idx, datafmt, xsink);
+    }
+    assert(buffer_ptr);
+    const output_value_buffer& buffer = *buffer_ptr;
     if (buffer.indicator == -1) { // SQL NULL
         return null();
     }
@@ -1608,7 +1728,8 @@ QoreValue command::get_value(const CS_DATAFMT_EX& datafmt, const output_value_bu
             CS_CHAR* value = (CS_CHAR*)(buffer.value);
 
             // copy the value to a null-terminated string for processing
-            QoreString tmp((const char*)value, buffer.value_len - 1);
+            size_t slen = buffer.value_len > 0 ? static_cast<size_t>(buffer.value_len - 1) : 0;
+            QoreString tmp((const char*)value, slen);
 
 #ifdef SYBASE
             if (need_trim(datafmt))
@@ -1774,14 +1895,17 @@ QoreColumnarResult* command::read_columnar(const Placeholders* ph, int cnt, Exce
                 return nullptr;
             }
 
-            const output_value_buffer& buff = *out_buffers[i];
+            const output_value_buffer* buff_ptr = out_buffers[i];
             SybaseColumnarBuilder& builder = *builders[i];
             if (builder.getKind() == SybaseColumnarKind::List) {
-                if (builder.appendList(get_value(descriptions[i], buff, xsink), xsink)) {
+                if (builder.appendList(get_value(i, descriptions[i], buff_ptr, xsink), xsink)) {
                     return nullptr;
                 }
                 continue;
             }
+
+            assert(buff_ptr);
+            const output_value_buffer& buff = *buff_ptr;
 
             if (buff.indicator == -1) {
                 builder.appendNull();
