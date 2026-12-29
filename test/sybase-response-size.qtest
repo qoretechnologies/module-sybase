@@ -233,6 +233,23 @@ public class SybaseResponseSizeTest inherits QUnit::Test {
             assertEq(3145728, big.v.size(), "setting max_response_size back to 0 returns full 3 MiB value");
         }
 
+        # L1: changing max_response_size after server killed the session reconnects cleanly
+        {
+            Datasource ds = openDs(0);
+            on_exit ds.close();
+            int spid = ds.selectRow("SELECT @@SPID AS spid").spid;
+            ds.commit();
+            Datasource killer = openDs(0);
+            on_exit {
+                try { killer.rollback(); } catch () {}
+                killer.close();
+            }
+            killer.execRaw(sprintf("COMMIT; SET IMPLICIT_TRANSACTIONS OFF; KILL %d", spid));
+            # change max_response_size so syncTextsize() runs ct_options() on the killed connection
+            ds.setOption("max_response_size", 2048);
+            assertEq(1, ds.selectRow("SELECT 1 AS ok").ok, "changed max_response_size reconnects after killed session");
+        }
+
         # VmHWM check on Linux in child processes for 64 MiB VARCHAR(MAX) and NVARCHAR(MAX) with 1 MiB limit
         if (!is_file("/proc/self/status")) {
             return;

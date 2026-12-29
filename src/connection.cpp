@@ -284,11 +284,11 @@ bool connection::ping() const {
 int connection::syncTextsize(ExceptionSink* xsink) {
     CS_INT target = 2147483647;
     if (max_response_size > 0) {
-        // factor 2 because SQL Server counts UTF-16 bytes for NVARCHAR(MAX), so a server-truncated
-        // value always decodes to > max_response_size UTF-8 bytes and is refused rather than silently cut
-        constexpr int64 max_half = (static_cast<int64>(2147483647) / 2) - 1;
-        if (max_response_size <= max_half) {
-            target = static_cast<CS_INT>(2 * (max_response_size + 1));
+        // factor 4 covers both UTF-16 NVARCHAR(MAX) and single-byte client charsets with non-BMP chars
+        // so a server-truncated value always decodes to > max_response_size bytes and is refused
+        constexpr int64 max_quarter = (static_cast<int64>(2147483647) / 4) - 1;
+        if (max_response_size <= max_quarter) {
+            target = static_cast<CS_INT>(4 * (max_response_size + 1));
         }
     }
     if (target == active_textsize) {
@@ -307,11 +307,6 @@ int connection::syncTextsize(ExceptionSink* xsink) {
 command* connection::setupCommand(const QoreString* cmd_text, const QoreListNode* args, bool raw,
         ExceptionSink* xsink) {
     while (true) {
-#ifdef FREETDS
-        if (syncTextsize(xsink)) {
-            return nullptr;
-        }
-#endif
         std::unique_ptr<sybase_query> query(new sybase_query);
         if (!raw) {
             if (query->init(cmd_text, args, isMsSql(), xsink))
@@ -333,6 +328,11 @@ command* connection::setupCommand(const QoreString* cmd_text, const QoreListNode
         }
 
         try {
+#ifdef FREETDS
+            if (syncTextsize(xsink)) {
+                return nullptr;
+            }
+#endif
             cmd->send(xsink);
         } catch (const ss::Error& e) {
             // if the connection is down and we can reconnect transparently, then we do so
