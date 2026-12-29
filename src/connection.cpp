@@ -37,6 +37,7 @@
 #endif
 
 #include "connection.h"
+#include "SybaseProcessDefaults.h"
 #include "TdsRedact.h"
 #if defined(FREETDS) && defined(HAVE_QORE_BULK_LOAD) && defined(HAVE_FREETDS_BULK)
 #include "bulk_load.h"
@@ -751,6 +752,15 @@ int connection::init(const char* username,
     }
     */
 
+    // Check whether this connection is allowed to use process defaults (Kerberos ticket, freetds.conf, TDS*)
+    bool host_values = true;
+    if (qore_sybase_defaults::check_chooser(ds, host_values, xsink)) {
+        return -1;
+    }
+    if (!host_values && qore_sybase_defaults::check_values(username, dbname, hostname, port, xsink)) {
+        return -1;
+    }
+
     CS_RETCODE ret = ct_con_alloc(m_context.get_context(), &m_connection);
     if (ret != CS_SUCCEED) {
         xsink->raiseException("TDS-CTLIB-CREATE-CONNECTION", "ct_con_alloc() failed with error %d", ret);
@@ -770,6 +780,9 @@ int connection::init(const char* username,
     if (options) {
         QoreValue value = options->getKeyValue(SYBASE_OPT_LOGIN_TIMEOUT);
         if (!value.isNothing() && parse_login_timeout(value, timeout, xsink)) {
+            return -1;
+        }
+        if (qore_sybase_defaults::wants_no_process_defaults(options, no_process_defaults, xsink)) {
             return -1;
         }
     }
@@ -1409,6 +1422,15 @@ DLLLOCAL int connection::setOption(const char* opt, QoreValue val, ExceptionSink
         return 0;
     }
 
+    if (!strcasecmp(opt, SYBASE_OPT_NO_PROCESS_DEFAULTS)) {
+        bool on = false;
+        if (qore_sybase_defaults::parse_no_process_defaults(val, on, xsink)) {
+            return -1;
+        }
+        no_process_defaults = on;
+        return 0;
+    }
+
     if (!strcasecmp(opt, SYBASE_OPT_OPTIMIZED_DATE_BINDS)) {
         optimized_date_binds = true;
         return 0;
@@ -1452,6 +1474,10 @@ DLLLOCAL QoreValue connection::getOption(const char* opt) {
 
     if (!strcasecmp(opt, DBI_OPT_TIMEZONE)) {
         return new QoreStringNode(tz_get_region_name(getTZ()));
+    }
+
+    if (!strcasecmp(opt, SYBASE_OPT_NO_PROCESS_DEFAULTS)) {
+        return no_process_defaults;
     }
 
     if (!strcasecmp(opt, SYBASE_OPT_OPTIMIZED_DATE_BINDS)) {

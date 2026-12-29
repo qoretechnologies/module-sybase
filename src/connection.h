@@ -390,6 +390,7 @@ private:
 #endif
     const AbstractQoreZoneInfo* server_tz = nullptr;
     bool optimized_date_binds = false;
+    bool no_process_defaults = false;
 #ifndef SYBASE
     // issue #4321: TDS protocol version to set programmatically before connecting;
     // tds_version_set is false when not configured (use freetds.conf / FreeTDS default)
@@ -417,6 +418,7 @@ private:
 constexpr const char* SYBASE_OPT_OPTIMIZED_DATE_BINDS = "optimized-date-binds";
 constexpr const char* SYBASE_OPT_LOGIN_TIMEOUT = "login-timeout";
 constexpr const char* SYBASE_OPT_MAX_RESPONSE_SIZE = "max_response_size";
+constexpr const char* SYBASE_OPT_NO_PROCESS_DEFAULTS = "no-process-defaults";
 #ifndef SYBASE
 // issue #4321: option to set the TDS protocol version programmatically for ad-hoc
 // connections without requiring a freetds.conf entry
