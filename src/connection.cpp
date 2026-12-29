@@ -896,8 +896,13 @@ int connection::init(const char* username,
 
     chained_mode_known = true;
 
+#ifdef FREETDS
     // allow full-size LOB / MAX values (streamed via ct_get_data() rather than pre-bound)
     CS_INT cs_size = 2147483647;
+#else
+    // SAP Open Client sybase driver binds all columns; cap TEXTSIZE at 1 MiB to avoid multi-GiB bind buffers
+    CS_INT cs_size = 1024 * 1024;
+#endif
     ret = ct_options(m_connection, CS_SET, CS_OPT_TEXTSIZE, &cs_size, CS_UNUSED, 0);
     if (ret != CS_SUCCEED) {
         do_exception(xsink, "TDS-INIT-ERROR", "ct_options(CS_OPT_TEXTSIZE) failed");

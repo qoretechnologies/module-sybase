@@ -27,6 +27,7 @@ public class LargeLobTest inherits QUnit::Test {
         addTestCase("NULL and empty values for streamed LOB columns", \testNullAndEmpty());
         addTestCase("Multi-byte UTF-8 across chunk boundaries", \testMultibyteChunkBoundary());
         addTestCase("Two LOB columns and bound scalar after LOB across multiple rows", \testMultiLobAndBoundAfter());
+        addTestCase("XML, NTEXT > 64 KiB, single LOB over multiple rows, and VARCHAR(MAX) output param", \testXmlNtextSingleLobAndOutParam());
 
         set_return_value(main());
     }
@@ -215,5 +216,53 @@ public class LargeLobTest inherits QUnit::Test {
         assertEq(80000, rows[2].img.size());
         assertEq(70000, rows[2].bm.size());
         assertEq(33, rows[2].after_int);
+    }
+
+    testXmlNtextSingleLobAndOutParam() {
+        # XML > 64 KiB (100 KiB payload inside <r>...</r>)
+        hash<auto> xrow = ds.selectRow("SELECT CAST('<r>' + REPLICATE(CAST('X' AS VARCHAR(MAX)), 100000) + '</r>' AS XML) AS x");
+        assertEq(Type::String, xrow.x.type(), "XML > 64 KiB returns string");
+        assertEq(100007, xrow.x.size(), "XML > 64 KiB full length preserved");
+
+        # NTEXT > 64 KiB (120,000 ASCII chars -> > 64 KiB)
+        string ntbl = tbl + "_ntext";
+        ds.exec("IF OBJECT_ID('" + ntbl + "', 'U') IS NOT NULL DROP TABLE " + ntbl);
+        ds.exec("CREATE TABLE " + ntbl + " (id INT PRIMARY KEY, nt NTEXT NULL)");
+        on_exit {
+            try { ds.exec("IF OBJECT_ID('" + ntbl + "', 'U') IS NOT NULL DROP TABLE " + ntbl); ds.commit(); } catch () {}
+        }
+        ds.exec(sprintf("INSERT INTO %s VALUES (1, REPLICATE(CAST(N'N' AS NVARCHAR(MAX)), 120000))", ntbl));
+        ds.commit();
+        hash<auto> nrow = ds.selectRow(sprintf("SELECT nt FROM %s WHERE id = 1", ntbl));
+        assertEq(Type::String, nrow.nt.type(), "NTEXT > 64 KiB returns string");
+        assertEq(120000, nrow.nt.size(), "NTEXT > 64 KiB full length preserved");
+
+        # Single LOB column over several rows (column number never changes; verifies ct_fetch() resets position)
+        setupTable();
+        ds.exec(sprintf("INSERT INTO %s (id, vm) VALUES (1, REPLICATE(CAST('A' AS VARCHAR(MAX)), 80000))", tbl));
+        ds.exec(sprintf("INSERT INTO %s (id, vm) VALUES (2, NULL)", tbl));
+        ds.exec(sprintf("INSERT INTO %s (id, vm) VALUES (3, '')", tbl));
+        ds.exec(sprintf("INSERT INTO %s (id, vm) VALUES (4, REPLICATE(CAST('D' AS VARCHAR(MAX)), 1048577))", tbl));
+        ds.commit();
+        list<auto> srows = ds.selectRows(sprintf("SELECT vm FROM %s ORDER BY id", tbl));
+        assertEq(4, srows.size(), "single LOB column over 4 rows");
+        assertEq(80000, srows[0].vm.size());
+        assertEq(NULL, srows[1].vm);
+        assertEq("", srows[2].vm);
+        assertEq(1048577, srows[3].vm.size());
+
+        # Stored procedure with VARCHAR(MAX) OUTPUT parameter (> 64 KiB)
+        # Note: MS SQL Server 2000+ does not return CS_PARAM_RESULT for language commands
+        # (see guide-sybasestoredprocs.dox.tmpl); verify via OUTPUT parameter + SELECT.
+        string oproc = proc + "_out";
+        ds.exec("IF OBJECT_ID('" + oproc + "', 'P') IS NOT NULL DROP PROCEDURE " + oproc);
+        on_exit {
+            try { ds.exec("IF OBJECT_ID('" + oproc + "', 'P') IS NOT NULL DROP PROCEDURE " + oproc); ds.commit(); } catch () {}
+        }
+        ds.exec(sprintf("CREATE PROCEDURE %s @out_val VARCHAR(MAX) OUTPUT AS BEGIN SET @out_val = REPLICATE(CAST('P' AS VARCHAR(MAX)), 100000); END", oproc));
+        ds.commit();
+        hash<auto> pres = ds.selectRow(sprintf("DECLARE @out_val VARCHAR(MAX); EXEC %s @out_val OUTPUT; SELECT @out_val AS out_val", oproc));
+        assertEq(Type::String, pres.out_val.type(), "VARCHAR(MAX) OUTPUT parameter returns string");
+        assertEq(100000, pres.out_val.size(), "VARCHAR(MAX) OUTPUT parameter > 64 KiB full length preserved");
     }
 }

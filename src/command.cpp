@@ -1372,6 +1372,40 @@ QoreValue command::read_rows(Placeholders *placeholder_list, bool list, bool col
     }
 }
 
+static bool is_streamed_column(const CS_DATAFMT_EX& datafmt, CS_INT threshold) {
+#ifdef FREETDS
+    if (datafmt.origin_maxlength <= threshold && datafmt.origin_maxlength >= 0) {
+        return false;
+    }
+    switch (datafmt.datatype) {
+        case CS_CHAR_TYPE:
+        case CS_VARCHAR_TYPE:
+        case CS_LONGCHAR_TYPE:
+        case CS_TEXT_TYPE:
+        case CS_UNICHAR_TYPE:
+#ifdef CS_UNITEXT_TYPE
+        case CS_UNITEXT_TYPE:
+#endif
+#ifdef CS_XML_TYPE
+        case CS_XML_TYPE:
+#endif
+        case CS_BINARY_TYPE:
+        case CS_VARBINARY_TYPE:
+        case CS_LONGBINARY_TYPE:
+        case CS_IMAGE_TYPE:
+            return true;
+        default:
+            return false;
+    }
+#else
+    // SAP Open Client does not permit ct_get_data() on columns preceding a bound column;
+    // keep all columns bound on the sybase driver.
+    (void)datafmt;
+    (void)threshold;
+    return false;
+#endif
+}
+
 // returns 0=OK, -1=error (exception raised)
 int command::get_row_description(row_result_t &result, unsigned column_count, ExceptionSink* xsink) {
     for (unsigned i = 0; i < column_count; ++i) {
@@ -1392,33 +1426,9 @@ int command::get_row_description(row_result_t &result, unsigned column_count, Ex
 
         datafmt.origin_datatype = datafmt.datatype;
         datafmt.origin_maxlength = datafmt.maxlength;
-        datafmt.streamed = false;
+        datafmt.streamed = is_streamed_column(datafmt, LOB_STREAM_THRESHOLD);
 
-        bool is_streamable_type = false;
-        switch (datafmt.datatype) {
-            case CS_CHAR_TYPE:
-            case CS_VARCHAR_TYPE:
-            case CS_LONGCHAR_TYPE:
-            case CS_TEXT_TYPE:
-            case CS_UNICHAR_TYPE:
-#ifdef CS_UNITEXT_TYPE
-            case CS_UNITEXT_TYPE:
-#endif
-#ifdef CS_XML_TYPE
-            case CS_XML_TYPE:
-#endif
-            case CS_BINARY_TYPE:
-            case CS_VARBINARY_TYPE:
-            case CS_LONGBINARY_TYPE:
-            case CS_IMAGE_TYPE:
-                is_streamable_type = true;
-                break;
-            default:
-                break;
-        }
-
-        if (is_streamable_type && (datafmt.origin_maxlength > LOB_STREAM_THRESHOLD || datafmt.origin_maxlength < 0)) {
-            datafmt.streamed = true;
+        if (datafmt.streamed) {
             if (datafmt.datatype == CS_UNICHAR_TYPE
 #ifdef CS_UNITEXT_TYPE
                 || datafmt.datatype == CS_UNITEXT_TYPE
@@ -1433,56 +1443,58 @@ int command::get_row_description(row_result_t &result, unsigned column_count, Ex
 #endif
             datafmt.format = CS_FMT_UNUSED;
         } else {
-        switch (datafmt.datatype) {
-            // we map DECIMAL types to strings so we have no conversion to do
-            case CS_DECIMAL_TYPE:
-            case CS_NUMERIC_TYPE:
-                datafmt.maxlength = 50;
-                datafmt.datatype = CS_CHAR_TYPE;
-                datafmt.format = CS_FMT_PADBLANK;
-                break;
+            switch (datafmt.datatype) {
+                // we map DECIMAL types to strings so we have no conversion to do
+                case CS_DECIMAL_TYPE:
+                case CS_NUMERIC_TYPE:
+                    datafmt.maxlength = 50;
+                    datafmt.datatype = CS_CHAR_TYPE;
+                    datafmt.format = CS_FMT_PADBLANK;
+                    break;
 
-            case CS_UNICHAR_TYPE:
-                datafmt.datatype = CS_TEXT_TYPE;
-                datafmt.format = CS_FMT_NULLTERM;
-                break;
+                case CS_UNICHAR_TYPE:
+                    datafmt.datatype = CS_TEXT_TYPE;
+                    datafmt.format = CS_FMT_NULLTERM;
+                    break;
 
                 // freetds only works with CS_FMT_PADBLANK with CS_CHAR columns it seems
                 // however this is also compatible with Sybase's ct-lib
-            case CS_CHAR_TYPE:
-                datafmt.format = CS_FMT_PADBLANK;
-                break;
+                case CS_CHAR_TYPE:
+                    datafmt.format = CS_FMT_PADBLANK;
+                    break;
 
-            case CS_LONGCHAR_TYPE:
-            case CS_VARCHAR_TYPE:
-            case CS_TEXT_TYPE:
-                // if it's a multi-byte encoding, double the buffer size
-                if (is_multi_byte)
-                datafmt.maxlength *= 2;
-                datafmt.format = CS_FMT_NULLTERM;
-                break;
+                case CS_LONGCHAR_TYPE:
+                case CS_VARCHAR_TYPE:
+                case CS_TEXT_TYPE:
+                    // if it's a multi-byte encoding, double the buffer size
+                    if (is_multi_byte) {
+                        datafmt.maxlength *= 2;
+                    }
+                    datafmt.format = CS_FMT_NULLTERM;
+                    break;
 
 #ifdef FREETDS
                 // FreeTDS seems to return DECIMAL types as FLOAT for some reason
-            case CS_FLOAT_TYPE:
-                // can't find a defined USER_TYPE_* for 26
-                if (datafmt.usertype == 26) {
-                datafmt.maxlength = 50;
-                datafmt.datatype = CS_CHAR_TYPE;
-                datafmt.format = CS_FMT_NULLTERM;
-                break;
-                }
+                case CS_FLOAT_TYPE:
+                    // can't find a defined USER_TYPE_* for 26
+                    if (datafmt.usertype == 26) {
+                        datafmt.maxlength = 50;
+                        datafmt.datatype = CS_CHAR_TYPE;
+                        datafmt.format = CS_FMT_NULLTERM;
+                        break;
+                    }
+                    [[fallthrough]];
 #endif
 
-            case CS_MONEY_TYPE:
-            case CS_MONEY4_TYPE:
-                datafmt.datatype = CS_FLOAT_TYPE;
-                [[fallthrough]];
+                case CS_MONEY_TYPE:
+                case CS_MONEY4_TYPE:
+                    datafmt.datatype = CS_FLOAT_TYPE;
+                    [[fallthrough]];
 
-            default:
-                datafmt.format = CS_FMT_UNUSED;
-                break;
-        }
+                default:
+                    datafmt.format = CS_FMT_UNUSED;
+                    break;
+            }
         }
 
         printd(5, "command::get_row_description(): name=%s type=%d usertype=%d maxlength=%d streamed=%d\n",
@@ -1698,7 +1710,13 @@ QoreValue command::read_streamed_value(unsigned col_idx, const CS_DATAFMT_EX& da
     if (total_bytes == 0) {
         CS_IODESC iodesc;
         memset(&iodesc, 0, sizeof(iodesc));
-        if (ct_data_info(m_cmd, CS_GET, col_idx + 1, &iodesc) == CS_SUCCEED && iodesc.total_txtlen == -1) {
+        CS_RETCODE drc = ct_data_info(m_cmd, CS_GET, col_idx + 1, &iodesc);
+        if (drc != CS_SUCCEED) {
+            m_conn.do_exception(xsink, "TDS-EXEC-EXCEPTION",
+                "ct_data_info() failed with error %d on column %u", (int)drc, col_idx + 1);
+            return QoreValue();
+        }
+        if (iodesc.total_txtlen == -1) {
             return null();
         }
     }
@@ -1709,7 +1727,8 @@ QoreValue command::read_streamed_value(unsigned col_idx, const CS_DATAFMT_EX& da
     return str.release();
 }
 
-QoreValue command::get_value(unsigned col_idx, const CS_DATAFMT_EX& datafmt, const output_value_buffer* buffer_ptr, ExceptionSink* xsink) {
+QoreValue command::get_value(unsigned col_idx, const CS_DATAFMT_EX& datafmt,
+        const output_value_buffer* buffer_ptr, ExceptionSink* xsink) {
     if (datafmt.streamed) {
         return read_streamed_value(col_idx, datafmt, xsink);
     }
