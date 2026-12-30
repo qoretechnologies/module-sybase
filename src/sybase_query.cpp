@@ -87,7 +87,8 @@ static bool skip_delimited(const char*& s, char close) {
 }
 
 // The first character has already been consumed. Block comments nest in T-SQL.
-static bool skip_comment(char ch, const char*& s) {
+// Sets *unterminated to true if a block comment reaches the end of input unclosed.
+static bool skip_comment(char ch, const char*& s, bool* unterminated = nullptr) {
     if (ch == '-' && *s == '-') {
         s += strcspn(s, "\r\n");
         return true;
@@ -108,6 +109,9 @@ static bool skip_comment(char ch, const char*& s) {
             ++s;
         }
     }
+    if (depth && unterminated) {
+        *unterminated = true;
+    }
     return true;
 }
 
@@ -120,7 +124,14 @@ static bool is_name_char(char c) {
 static std::string next_batch_token(const char*& s) {
     while (*s) {
         char ch = *s++;
-        if (isspace(static_cast<unsigned char>(ch)) || skip_comment(ch, s)) {
+        if (isspace(static_cast<unsigned char>(ch))) {
+            continue;
+        }
+        bool unterminated = false;
+        if (skip_comment(ch, s, &unterminated)) {
+            if (unterminated) {
+                return "!";
+            }
             continue;
         }
         if (ch == '\'' || ch == '"' || ch == '[') {
@@ -293,7 +304,7 @@ private:
                             || word == "CREATE" || word == "ALTER" || word == "DROP" || word == "TRUNCATE"
                             || word == "INSERT" || word == "UPDATE" || word == "DELETE" || word == "MERGE"
                             || word == "GRANT" || word == "REVOKE" || word == "DECLARE" || word == "IF"
-                            || word == "WHILE" || word == "FOR") {
+                            || word == "WHILE" || word == "FOR" || word == "!") {
                         return false;
                     }
                 }

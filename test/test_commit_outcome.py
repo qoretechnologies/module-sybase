@@ -280,7 +280,9 @@ try {
                     "SET ANSI_DEFAULTS OFF", "EXEC P", "SELECT 1 COMMIT", "SELECT 1 EXEC P",
                     "UPDATE T SET I=1 PRINT 2", "SET NOCOUNT ON PRINT 2", "DELETE FROM T PRINT 2",
                     "INSERT INTO T VALUES (1) PRINT 2", "SAVE TRAN S PRINT 2", "ROLLBACK PRINT 2",
-                    "MERGE T USING S ON T.I=S.I WHEN MATCHED THEN DELETE; PRINT 2"):
+                    "MERGE T USING S ON T.I=S.I WHEN MATCHED THEN DELETE; PRINT 2",
+                    "SELECT 'unterminated", "SELECT \"unterminated", "SELECT [unterminated",
+                    "SELECT /* unterminated"):
             with self.subTest(sql=sql):
                 self.check("before", 0, sql, "batch", True)
 
