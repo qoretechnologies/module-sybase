@@ -819,16 +819,10 @@ int QoreSybaseBulkLoadState::finish(bool success, ExceptionSink* xsink) {
         CS_INT copied = 0;
         CS_RETCODE ret = CS_FAIL;
         bool cancelled = false;
-        if (savepoint) {
+        assert(savepoint);
+        {
             QoreSybaseCancelHelper cancel_helper(conn.getConnection());
             cancelled = cancel_helper.checkCancel(xsink, "finalizing FreeTDS bulk load");
-            if (!cancelled) {
-                ret = blk_done(descriptor, CS_BLK_ALL, &copied);
-            }
-        } else {
-            // No enclosing transaction/savepoint: blk_done(CS_BLK_ALL) commits the batch.
-            // Check for cancellation before sending, and do not cancel once sent.
-            cancelled = qore_check_cancel(xsink, "finalizing FreeTDS bulk load");
             if (!cancelled) {
                 ret = blk_done(descriptor, CS_BLK_ALL, &copied);
             }
@@ -851,20 +845,7 @@ int QoreSybaseBulkLoadState::finish(bool success, ExceptionSink* xsink) {
                 failed = true;
                 stream_ok = false;
                 native_success = false;
-                if (!savepoint && !conn.ping()) {
-                    if (*xsink) {
-                        const QoreStringNode* err_node = xsink->getExceptionErr().get<const QoreStringNode>();
-                        const QoreStringNode* desc_node = xsink->getExceptionDesc().get<const QoreStringNode>();
-                        std::string err_str = err_node ? err_node->c_str() : "DBI:FREETDS:BULK-LOAD-ERROR";
-                        std::string desc_str = desc_node ? desc_node->c_str()
-                            : "blk_done(CS_BLK_ALL) failed after connection loss";
-                        xsink->clear();
-                        connection::raiseUnknownCommit(xsink, err_str.c_str(), desc_str.c_str());
-                    } else {
-                        QoreStringMaker desc("blk_done(CS_BLK_ALL) failed with error %d", ret);
-                        connection::raiseUnknownCommit(xsink, "DBI:FREETDS:BULK-LOAD-ERROR", desc.c_str());
-                    }
-                } else if (!*xsink) {
+                if (!*xsink) {
                     xsink->raiseException("DBI:FREETDS:BULK-LOAD-ERROR",
                         "blk_done(CS_BLK_ALL) failed with error %d", ret);
                 }
