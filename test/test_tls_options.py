@@ -14,6 +14,7 @@ HARNESS_CPP = r"""
 #include "SybaseTlsOptions.h"
 
 #include <cassert>
+#include <cstdlib>
 #include <iostream>
 #include <string>
 
@@ -58,23 +59,25 @@ int main() {
 
     // SAP Open Client (sybase): refuse disable, require, verify-ca, verify-full, and sslrootcert
     // naming the 'ssl' keyword in the server's interfaces/directory entry (and libtcl.cfg)
+    // and noting that this requires a datasource without host and port
     for (SybaseSslMode mode : {SybaseSslMode::Disable, SybaseSslMode::Require,
                                SybaseSslMode::VerifyCa, SybaseSslMode::VerifyFull}) {
         expect_err(true, mode, "", sybase_ssl_mode_string(mode), "interfaces/directory");
-        expect_err(true, mode, "", "'ssl' keyword", "libtcl.cfg");
+        expect_err(true, mode, "", "'ssl' keyword", "without host and port");
     }
     for (SybaseSslMode mode : {SybaseSslMode::Unset, SybaseSslMode::Prefer, SybaseSslMode::Require}) {
-        expect_err(true, mode, "/etc/ssl/certs/ca-certificates.crt", "sslrootcert", "interfaces/directory");
+        expect_err(true, mode, "/etc/ssl/certs/ca-certificates.crt", "sslrootcert", "without host and port");
     }
 
     // FreeTDS (freetds): refuse disable, require, verify-ca, verify-full, and sslrootcert
-    // naming freetds.conf
+    // naming freetds.conf and [global] for host/port datasources
     for (SybaseSslMode mode : {SybaseSslMode::Disable, SybaseSslMode::Require,
                                SybaseSslMode::VerifyCa, SybaseSslMode::VerifyFull}) {
         expect_err(false, mode, "", sybase_ssl_mode_string(mode), "freetds.conf");
+        expect_err(false, mode, "", "[global]", "freetds.conf");
     }
     for (SybaseSslMode mode : {SybaseSslMode::Unset, SybaseSslMode::Prefer, SybaseSslMode::Require}) {
-        expect_err(false, mode, "/etc/ssl/certs/ca-certificates.crt", "sslrootcert", "freetds.conf");
+        expect_err(false, mode, "/etc/ssl/certs/ca-certificates.crt", "sslrootcert", "[global]");
     }
 
     std::cout << "OK: all sybase and freetds TLS option matrix checks passed\n";

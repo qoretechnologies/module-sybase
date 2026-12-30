@@ -48,11 +48,10 @@ inline const char* sybase_ssl_mode_string(SybaseSslMode mode) {
 }
 
 //! Validates sslmode and sslrootcert before ct_connect() (qore#9898).
-/** Neither FreeTDS CT-Library nor SAP Open Client CT-Library exposes a per-connection property that makes
-    ct_connect() fail unless transport-layer TLS is active (CS_SEC_ENCRYPTION in SAP Open Client encrypts only the
-    login password, not the TDS data stream, and is a no-op in FreeTDS).  Both drivers therefore fail closed with
-    TDS-OPTION-ERROR for any mode other than Unset/Prefer and for sslrootcert (a CA file without enforced TLS would
-    mislead callers).
+/** This driver does not enforce transport-layer TLS per connection (CS_SEC_ENCRYPTION in SAP Open Client encrypts
+    only the login password, not the TDS data stream, and is a no-op in FreeTDS).  Both drivers therefore fail closed
+    with TDS-OPTION-ERROR for any mode other than Unset/Prefer and for sslrootcert (a CA file without enforced TLS
+    would mislead callers).
 
     @param is_sybase true for the SAP Open Client ("sybase") driver, false for the FreeTDS ("freetds") driver
     @param mode parsed sslmode value
@@ -64,12 +63,12 @@ inline int sybase_check_tls_options(bool is_sybase, SybaseSslMode mode, const st
         std::string& err_msg) {
     if (!ssl_root_cert.empty()) {
         if (is_sybase) {
-            err_msg = "the 'sslrootcert' option cannot be enforced without guaranteed TLS on the Sybase CT-Library "
-                "client; configure TLS via the 'ssl' keyword in the server's interfaces/directory entry (and "
-                "libtcl.cfg)";
+            err_msg = "the 'sslrootcert' option cannot be enforced without guaranteed TLS on the Sybase driver; "
+                "configure TLS via the 'ssl' keyword in the server's interfaces/directory entry (and libtcl.cfg) "
+                "using a datasource without host and port (whose db name is the server's entry)";
         } else {
-            err_msg = "the 'sslrootcert' option cannot be enforced by the FreeTDS CT-Library client; configure "
-                "'cafile' and TLS in freetds.conf";
+            err_msg = "the 'sslrootcert' option cannot be enforced by the FreeTDS driver; configure 'cafile' and "
+                "TLS in freetds.conf (with host and port, only [global] is certain to apply)";
         }
         return -1;
     }
@@ -85,12 +84,12 @@ inline int sybase_check_tls_options(bool is_sybase, SybaseSslMode mode, const st
         case SybaseSslMode::VerifyFull: {
             const char* mode_str = sybase_ssl_mode_string(mode);
             if (is_sybase) {
-                err_msg = std::string("sslmode '") + mode_str + "' cannot be enforced by the Sybase CT-Library "
-                    "client; configure TLS via the 'ssl' keyword in the server's interfaces/directory entry (and "
-                    "libtcl.cfg)";
+                err_msg = std::string("sslmode '") + mode_str + "' cannot be enforced by the Sybase driver; "
+                    "configure TLS via the 'ssl' keyword in the server's interfaces/directory entry (and libtcl.cfg) "
+                    "using a datasource without host and port (whose db name is the server's entry)";
             } else {
-                err_msg = std::string("sslmode '") + mode_str + "' cannot be enforced by the FreeTDS CT-Library "
-                    "client; configure TLS in freetds.conf";
+                err_msg = std::string("sslmode '") + mode_str + "' cannot be enforced by the FreeTDS driver; "
+                    "configure TLS in freetds.conf (with host and port, only [global] is certain to apply)";
             }
             return -1;
         }

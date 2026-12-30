@@ -450,11 +450,11 @@ static void sybase_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink)
         "an approach that works for all columns but gives a maximum of 1/300 second resolution");
     register_plain_option(SYBASE_OPT_SSLMODE, "TLS mode for the connection: 'disable', 'prefer', 'require', "
         "'verify-ca', or 'verify-full'; when unset or 'prefer', the client default is used; all other modes raise "
-        "TDS-OPTION-ERROR before connecting because CT-Library cannot enforce transport TLS per connection; takes "
+        "TDS-OPTION-ERROR before connecting because this driver does not enforce transport TLS per connection; takes "
         "effect on the next connection", stringTypeInfo, dest_opt_flags);
     register_plain_option(SYBASE_OPT_SSLROOTCERT, "path to a PEM CA certificate file; raises TDS-OPTION-ERROR "
-        "before connecting because CT-Library cannot enforce transport TLS per connection; takes effect on the next "
-        "connection", stringTypeInfo, dest_opt_flags);
+        "before connecting because this driver does not enforce transport TLS per connection; takes effect on the "
+        "next connection", stringTypeInfo, dest_opt_flags);
 #ifndef SYBASE
     register_plain_option(SYBASE_OPT_TDS_VERSION, "sets the TDS protocol version used for the connection; this "
         "allows ad-hoc connections to be made without requiring a freetds.conf entry for the server; the value "
