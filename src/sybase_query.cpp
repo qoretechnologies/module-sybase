@@ -177,6 +177,24 @@ public:
         return word.empty();
     }
 
+    bool isOnlyCommit() {
+        while (take(";")) {
+        }
+        if (!take("COMMIT")) {
+            return false;
+        }
+        if (take("TRAN") || take("TRANSACTION")) {
+            if (!word.empty() && word != ";" && !name()) {
+                return false;
+            }
+        } else {
+            take("WORK");
+        }
+        while (take(";")) {
+        }
+        return word.empty();
+    }
+
 private:
     const char* s;
     std::string word;
@@ -329,6 +347,10 @@ private:
 
 bool sybase_query::mayCommit(bool chained) const {
     return !SingleStatement(buff()).nonCommitting(chained);
+}
+
+bool sybase_query::isOnlyCommit() const {
+    return SingleStatement(buff()).isOnlyCommit();
 }
 
 // returns 0=OK, -1=error (exception raised)

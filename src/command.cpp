@@ -489,6 +489,7 @@ command::~command() {
 }
 
 void command::clear() {
+   sent = false;
    if (!m_cmd) return;
    // cancel only unfinished, not already canceled command; this is called by the destructor, which must not
    // throw (an exception leaving a destructor terminates the process), so a failure to cancel is not reported:
@@ -501,6 +502,7 @@ void command::clear() {
 }
 
 void command::send(ExceptionSink *xsink) {
+   sent = false;
    // Check for interrupt before sending command
    if (qore_check_cancel(xsink)) {
       return;
@@ -508,7 +510,11 @@ void command::send(ExceptionSink *xsink) {
 
    CS_RETCODE err = CS_FAIL;
    bool cancelled = false;
-   {
+   if (isOnlyCommit()) {
+      // Do not register QoreSybaseCancelHelper around a SQL COMMIT statement: once sent,
+      // cancelling it with ct_cancel() leaves the transaction outcome unknown.
+      err = ct_send(m_cmd);
+   } else {
       // Register cancel callback for interruptible execution
       QoreSybaseCancelHelper cancel_helper(m_conn.getConnection());
       cancelled = cancel_helper.checkCancel(xsink, "sending TDS command");
@@ -523,6 +529,7 @@ void command::send(ExceptionSink *xsink) {
    if (err != CS_SUCCEED) {
       m_conn.do_exception(xsink, "TDS-EXEC-ERROR", "ct_send() failed");
    }
+   sent = true;
    if (query.get() && m_conn.chainedModeKnown() && query->mayChangeChaining()) {
        m_conn.forgetChainedMode();
    }
@@ -541,6 +548,14 @@ bool command::lostPossibleCommit() {
     return !m_conn.ping() && (!query.get() || query->mayCommit(m_conn.chainedModeKnown()));
 }
 
+bool command::isOnlyCommit() {
+    return query.get() && query->isOnlyCommit();
+}
+
+bool command::mayCommitAfterSend() {
+    return sent && (!query.get() || query->mayCommit(m_conn.chainedModeKnown()));
+}
+
 bool command::fetch_row_into_buffers(ExceptionSink* xsink) {
    // every result has been read or discarded: there are no more rows, and ct_fetch() must not be called
    if (results_read()) {
@@ -549,15 +564,29 @@ bool command::fetch_row_into_buffers(ExceptionSink* xsink) {
    CS_INT rows_read = 0;
    CS_RETCODE err = CS_FAIL;
    bool cancelled = false;
+   bool helper_cancelled = false;
    {
       // Register cancel callback for interruptible fetch
       QoreSybaseCancelHelper cancel_helper(m_conn.getConnection());
       cancelled = cancel_helper.checkCancel(xsink, "fetching TDS rows");
       if (!cancelled) {
          err = ct_fetch(m_cmd, CS_UNUSED, CS_UNUSED, CS_UNUSED, &rows_read);
+         helper_cancelled = cancel_helper.wasCancelled();
       }
    }
    if (cancelled) {
+      if (mayCommitAfterSend()) {
+         connection::markCommitOutcomeUnknown(xsink);
+      }
+      return false;
+   }
+   if (helper_cancelled && err != CS_SUCCEED) {
+      if (!qore_check_cancel(xsink, "fetching TDS rows")) {
+         xsink->raiseException("TDS-EXEC-EXCEPTION", "ct_fetch() was canceled");
+      }
+      if (mayCommitAfterSend()) {
+         connection::markCommitOutcomeUnknown(xsink);
+      }
       return false;
    }
     //printd(5, "command::fetch_row_into_buffers() err: %d (CS_END_DATA: %d)\n", err, CS_END_DATA);
@@ -930,11 +959,14 @@ command::ResType command::read_next_result1(bool& disconnect, ExceptionSink* xsi
             return lastRes;
     }
 
-    // check for interrupt before waiting for results
-    if (qore_check_cancel(xsink)) {
+    // check for interrupt before waiting for results (never cancel an in-flight SQL COMMIT)
+    if (!isOnlyCommit() && qore_check_cancel(xsink)) {
         lastRes = RES_CANCELED;
         if (cancelIntern()) {
             disconnect = true;
+        }
+        if (mayCommitAfterSend()) {
+            connection::markCommitOutcomeUnknown(xsink);
         }
         return RES_ERROR;
     }
@@ -942,12 +974,16 @@ command::ResType command::read_next_result1(bool& disconnect, ExceptionSink* xsi
     CS_INT result_type;
     CS_RETCODE err = CS_FAIL;
     bool cancelled = false;
-    {
+    bool helper_cancelled = false;
+    if (isOnlyCommit()) {
+        err = ct_results(m_cmd, &result_type);
+    } else {
         // Register cancel callback for interruptible results fetch
         QoreSybaseCancelHelper cancel_helper(m_conn.getConnection());
         cancelled = cancel_helper.checkCancel(xsink, "reading TDS results");
         if (!cancelled) {
             err = ct_results(m_cmd, &result_type);
+            helper_cancelled = cancel_helper.wasCancelled();
         }
     }
     if (cancelled) {
@@ -955,14 +991,46 @@ command::ResType command::read_next_result1(bool& disconnect, ExceptionSink* xsi
         if (cancelIntern()) {
             disconnect = true;
         }
+        if (mayCommitAfterSend()) {
+            connection::markCommitOutcomeUnknown(xsink);
+        }
+        return RES_ERROR;
+    }
+    if (helper_cancelled && err != CS_SUCCEED) {
+        lastRes = RES_CANCELED;
+        if (cancelIntern()) {
+            disconnect = true;
+        }
+        if (!qore_check_cancel(xsink, "reading TDS results")) {
+            xsink->raiseException("TDS-EXEC-ERROR",
+                "command::read_output(): ct_results() was canceled");
+        }
+        if (mayCommitAfterSend()) {
+            connection::markCommitOutcomeUnknown(xsink);
+        }
         return RES_ERROR;
     }
     //printf("command::read_next_result1 result: %d\n", err);
     switch (err) {
         case CS_END_RESULTS:
             return RES_END;
+        case CS_CANCELED: {
+            bool unknown = mayCommitAfterSend();
+            lastRes = RES_CANCELED;
+            if (cancelIntern()) {
+                disconnect = true;
+            }
+            if (!qore_check_cancel(xsink, "reading TDS results")) {
+                xsink->raiseException("TDS-EXEC-ERROR",
+                    "command::read_output(): ct_results() returned CS_CANCELED");
+            }
+            if (unknown) {
+                connection::markCommitOutcomeUnknown(xsink);
+            }
+            return RES_ERROR;
+        }
         case CS_FAIL: {
-            bool unknown = lostPossibleCommit();
+            bool unknown = lostPossibleCommit() || (helper_cancelled && mayCommitAfterSend());
             if (cancelIntern())
                 disconnect = true;
             const char* desc = "command::read_output(): ct_results() failed with CS_FAIL, command canceled";

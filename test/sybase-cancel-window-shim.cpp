@@ -7,6 +7,8 @@
 //   W_ARM         - path to a marker file; shim does nothing until it exists
 //   W_MODE        - "commit_send": inside ct_send() before calling the real CT-Lib function
 //                   "commit_results": inside ct_results() before calling the real CT-Lib function
+//                   "between_send_results": inside ct_send() right after the real ct_send() returns
+//                   "during_results": inside ct_results() before calling the real CT-Lib function
 //   W_CANCEL_FILE - optional path; created if ct_cancel() is called after the interrupt was triggered while W_ARM exists
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -43,7 +45,7 @@ extern "C" int ct_cancel(void* conn, void* cmd, int type) {
     static fn_t real = reinterpret_cast<fn_t>(dlsym(RTLD_NEXT, "ct_cancel"));
     const char* cancel_file = getenv("W_CANCEL_FILE");
     const char* arm = getenv("W_ARM");
-    if (done && cancel_file && arm && !access(arm, F_OK)) {
+    if (conn && !cmd && done && cancel_file && arm && !access(arm, F_OK)) {
         int fd = open(cancel_file, O_CREAT | O_WRONLY | O_TRUNC, 0600);
         if (fd >= 0) {
             if (write(fd, "cancel\n", 7) < 0) {}
@@ -63,10 +65,16 @@ extern "C" int ct_send(void* cmd) {
     static fn_t real = reinterpret_cast<fn_t>(dlsym(RTLD_NEXT, "ct_send"));
     const char* mode = getenv("W_MODE");
     const char* arm = getenv("W_ARM");
-    if (!done && mode && arm && !strcmp(mode, "commit_send") && !access(arm, F_OK)) {
+    bool armed = !done && mode && arm && !access(arm, F_OK);
+    if (armed && !strcmp(mode, "commit_send")) {
+        trigger_interrupt();
+        return real(cmd);
+    }
+    int rc = real(cmd);
+    if (armed && !strcmp(mode, "between_send_results")) {
         trigger_interrupt();
     }
-    return real(cmd);
+    return rc;
 }
 
 extern "C" int ct_results(void* cmd, int* result_type) {
@@ -74,7 +82,8 @@ extern "C" int ct_results(void* cmd, int* result_type) {
     static fn_t real = reinterpret_cast<fn_t>(dlsym(RTLD_NEXT, "ct_results"));
     const char* mode = getenv("W_MODE");
     const char* arm = getenv("W_ARM");
-    if (!done && mode && arm && !strcmp(mode, "commit_results") && !access(arm, F_OK)) {
+    if (!done && mode && arm && (!strcmp(mode, "commit_results") || !strcmp(mode, "during_results"))
+            && !access(arm, F_OK)) {
         trigger_interrupt();
     }
     return real(cmd, result_type);

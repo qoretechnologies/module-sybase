@@ -143,6 +143,7 @@ struct QoreSybaseCancelHelper::State {
     explicit State(CS_CONNECTION* conn) : conn(conn) {}
     std::mutex mutex;
     CS_CONNECTION* conn;
+    std::atomic<bool> invoked{false};
 };
 
 QoreSybaseCancelHelper::QoreSybaseCancelHelper(CS_CONNECTION* conn) {
@@ -150,9 +151,17 @@ QoreSybaseCancelHelper::QoreSybaseCancelHelper(CS_CONNECTION* conn) {
         state = std::make_shared<State>(conn);
         smh->registerCancelCallback(this, [state = state]() -> bool {
             std::lock_guard<std::mutex> lock(state->mutex);
-            return state->conn && ct_cancel(state->conn, nullptr, CS_CANCEL_ALL) == CS_SUCCEED;
+            if (!state->conn) {
+                return false;
+            }
+            state->invoked.store(true, std::memory_order_release);
+            return ct_cancel(state->conn, nullptr, CS_CANCEL_ALL) == CS_SUCCEED;
         });
     }
+}
+
+bool QoreSybaseCancelHelper::wasCancelled() const {
+    return state && state->invoked.load(std::memory_order_acquire);
 }
 
 QoreSybaseCancelHelper::~QoreSybaseCancelHelper() {
@@ -193,6 +202,26 @@ void connection::raiseUnknownCommit(ExceptionSink* xsink, const char* err, const
     ReferenceHolder<QoreHashNode> arg(new QoreHashNode(autoTypeInfo), xsink);
     arg->setKeyValue("commit_outcome_unknown", true, xsink);
     xsink->raiseExceptionArg(err, arg.release(), "%s", desc);
+}
+
+void connection::markCommitOutcomeUnknown(ExceptionSink* xsink) {
+    if (!xsink || !xsink->isException()) {
+        return;
+    }
+    ReferenceHolder<QoreHashNode> info(xsink->getExceptionInfo(), xsink);
+    for (const QoreHashNode* ex = *info; ex; ex = ex->getKeyValue("next").get<const QoreHashNode>()) {
+        QoreValue old = ex->getKeyValue("arg");
+        ReferenceHolder<QoreHashNode> arg(new QoreHashNode(autoTypeInfo), xsink);
+        if (old.getType() == NT_HASH) {
+            arg->merge(old.get<const QoreHashNode>(), nullptr);
+        } else if (old) {
+            arg->setKeyValue("arg", old.refSelf(), nullptr);
+        }
+        arg->setKeyValue("commit_outcome_unknown", true, nullptr);
+        QoreStringValueHelper err(ex->getKeyValue("err"));
+        QoreStringValueHelper desc(ex->getKeyValue("desc"));
+        xsink->raiseException(new QoreStringNode(**err), new QoreStringNode(**desc), arg.release());
+    }
 }
 
 // FIXME: check for auto-reconnect here if ct_command fails

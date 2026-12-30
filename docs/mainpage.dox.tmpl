@@ -113,8 +113,10 @@ Sybase Client-Library/15.0/P-EBF13571 ESD #4/DRV.15.0.1/Linux x86_64/Linux 2.4.2
 
     Transaction management is supported by enabling chained transaction mode on each connection. In autocommit mode in the @ref Qore::SQL::Datasource class, Qore executes a commit after every request to the server.
 
-    A pending interrupt is checked before a commit is sent; once sent, the commit is not cancelled with
-    \c ct_cancel() so that it completes and reports its outcome (rollbacks remain cancellable).
+    A pending interrupt is checked before a commit (\c Datasource::commit() or a SQL \c COMMIT statement) is sent;
+    once sent, the commit is not cancelled with \c ct_cancel() so that it completes and reports its outcome
+    (rollbacks remain cancellable).  Other statements that may commit (batches, procedures, DDL) remain cancellable,
+    and a cancellation after sending sets \c arg.commit_outcome_unknown to \c True.
 
     If a connection is lost after sending a request that may commit, the exception has
     \c arg.commit_outcome_unknown set to \c True. Check durable state on a new connection before retrying.

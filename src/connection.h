@@ -177,6 +177,9 @@ public:
         return qore_check_cancel(xsink, op);
     }
 
+    //! Returns true if the cancel callback fired and invoked ct_cancel()
+    DLLLOCAL bool wasCancelled() const;
+
     // Non-copyable
     QoreSybaseCancelHelper(const QoreSybaseCancelHelper&) = delete;
     QoreSybaseCancelHelper& operator=(const QoreSybaseCancelHelper&) = delete;
@@ -258,6 +261,7 @@ public:
     DLLLOCAL bool chainedModeKnown() const { return chained_mode_known; }
     DLLLOCAL void forgetChainedMode() { chained_mode_known = false; }
     DLLLOCAL static void raiseUnknownCommit(ExceptionSink* xsink, const char* err, const char* desc);
+    DLLLOCAL static void markCommitOutcomeUnknown(ExceptionSink* xsink);
 
     // invalidate / close any open statement
     DLLLOCAL void invalidateStatement() {
