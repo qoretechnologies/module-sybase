@@ -57,6 +57,7 @@ public:
     }
 
     DLLLOCAL bool mayCommit(bool chained) const;
+    DLLLOCAL bool isOnlyCommit() const;
     DLLLOCAL bool mayChangeChaining() const;
 
     DLLLOCAL const char * buff() const {

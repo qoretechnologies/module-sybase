@@ -6,6 +6,7 @@
 
 %prepend-module-path "${SCRIPT_DIR}/../build"
 %requires QUnit
+%requires FsUtil
 %requires freetds
 
 %exec-class SybaseCancelCallbackTest
@@ -24,6 +25,12 @@ class SybaseCancelCallbackTest inherits QUnit::Test {
         } else {
             addTestCase("Sybase cancel callback test", \testSybaseCancel());
             addTestCase("Sybase blocked cancel test", \testSybaseBlockedCancel());
+            addTestCase("Sybase interrupt before commit refuses without committing",
+                \testCommitInterruptBefore());
+            addTestCase("Sybase interrupt during commit completes without cancelling",
+                \testCommitInterruptDuring());
+            addTestCase("Sybase SQL text COMMIT and committing batch cancellation semantics",
+                \testSqlCommitAndBatchCancel());
         }
 
         set_return_value(main());
@@ -140,5 +147,394 @@ sub runStatement(Queue q, string connstr, string lock_sql, string sql) {
             "'Exclusive', @LockOwner = 'Session', @LockTimeout = -1", blocker), blocker);
         assertEq(True, result.cancelled, "the batch blocked on a lock was cancelled");
         assertTrue(exists result.err, "the batch's caller saw an exception: " + result.err);
+    }
+
+    #! An interrupt already pending before commit() refuses the call without committing
+    testCommitInterruptBefore() {
+        Datasource ds(connstr);
+        Datasource observer(connstr);
+        ds.open();
+        observer.open();
+        on_exit {
+            ds.close();
+            observer.close();
+        }
+
+        string tbl = "qore_commit_pre_cancel";
+        observer.execRaw("if object_id('" + tbl + "', 'U') is not null drop table " + tbl);
+        observer.commit();
+        observer.exec("create table " + tbl + " (id int primary key)");
+        observer.commit();
+        on_exit {
+            try { ds.rollback(); } catch () {}
+            try { observer.execRaw("if object_id('" + tbl + "', 'U') is not null drop table " + tbl); observer.commit(); } catch () {}
+        }
+
+        Program p(PO_NEW_STYLE | PO_REQUIRE_TYPES | PO_STRICT_ARGS);
+        p.loadModule("freetds");
+        p.parse("
+%modern
+hash<auto> sub do_commit(Datasource ds) {
+    try {
+        ds.commit();
+        return {'cancelled': False};
+    } catch (hash<ExceptionInfo> ex) {
+        return {'cancelled': True, 'err': ex.err, 'desc': ex.desc, 'arg': ex.arg};
+    }
+}
+", "sybase_commit_pre_cancel");
+
+        SandboxManager sm();
+        sm.setNetworkDefaultPolicy(True);
+        sm.setFilesystemDefaultPolicy(True);
+%ifdef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
+        sm.setRawDatasourcePolicy(True);
+%endif
+        p.setSandboxManager(sm);
+
+        ds.exec("insert into " + tbl + " values (1)");
+        sm.requestInterrupt();
+        hash<auto> res = p.callFunction("do_commit", ds);
+        sm.clearInterrupt();
+
+        assertTrue(res.cancelled, sprintf("pre-commit interrupt cancelled commit (res=%y)", res));
+        assertEq("PROGRAM-INTERRUPTED", res.err, "pre-commit interrupt raised PROGRAM-INTERRUPTED");
+        assertFalse(boolean(res.arg.commit_outcome_unknown),
+            "pre-commit refusal does not mark commit_outcome_unknown");
+
+        # Roll back the uncommitted row before observer queries (otherwise SQL Server read committed blocks on the lock)
+        ds.rollback();
+        assertEq(0, observer.selectRow("select count(*) as c from " + tbl).c,
+            "observer sees 0 committed rows after pre-commit refusal");
+        observer.rollback();
+
+        # Connection stays usable after pre-commit refusal
+        assertEq(1, ds.selectRow("select 1 as ok").ok, "connection usable after pre-commit refusal");
+        ds.rollback();
+    }
+
+    #! An interrupt arriving during commit() must not cancel the in-flight commit
+    testCommitInterruptDuring() {
+        if (PlatformOS != "Linux") {
+            testSkip(sprintf("LD_PRELOAD shim test requires Linux (PlatformOS=%y)", PlatformOS));
+        }
+
+        string shimSrc = get_script_dir() + "/sybase-cancel-window-shim.cpp";
+        if (!is_file(shimSrc)) {
+            testSkip(sprintf("shim source %y not found", shimSrc));
+        }
+
+        TmpDir td("sybase-commit-cancel-");
+        string shimSo = td.path + "/shim.so";
+        int rc;
+        string buildOut = backquote(sprintf("g++ -shared -fPIC -O1 -o %y %y -ldl 2>&1", shimSo, shimSrc), \rc);
+        if (rc != 0) {
+            testSkip(sprintf("g++ unavailable or failed to build preload shim (rc=%d: %s)", rc, trim(buildOut)));
+        }
+
+        string childScript = td.path + "/child.qr";
+        {
+            File f();
+            f.open2(childScript, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+            f.write("%modern
+%no-child-restrictions
+%requires freetds
+
+Datasource ds(ENV.QORE_DB_CONNSTR_FREETDS);
+Datasource observer(ENV.QORE_DB_CONNSTR_FREETDS);
+ds.open();
+observer.open();
+on_exit {
+    ds.close();
+    observer.close();
+}
+
+string tbl = 'qore_cm_cancel_' + ENV.W_MODE;
+observer.execRaw(\"if object_id('\" + tbl + \"', 'U') is not null drop table \" + tbl);
+observer.commit();
+observer.exec('create table ' + tbl + ' (id int primary key)');
+observer.commit();
+on_exit {
+    try { ds.rollback(); } catch () {}
+    try { observer.execRaw(\"if object_id('\" + tbl + \"', 'U') is not null drop table \" + tbl); observer.commit(); } catch () {}
+}
+
+Program p(PO_NEW_STYLE | PO_REQUIRE_TYPES | PO_STRICT_ARGS);
+p.loadModule('freetds');
+p.parse('
+%modern
+string sub run_commit(Datasource ds) {
+    try {
+        ds.commit();
+        return \"OK\";
+    } catch (hash<ExceptionInfo> ex) {
+        return ex.err + \": \" + ex.desc;
+    }
+}
+', 'cm_child');
+
+SandboxManager sm();
+sm.setNetworkDefaultPolicy(True);
+sm.setFilesystemDefaultPolicy(True);
+%ifdef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
+sm.setRawDatasourcePolicy(True);
+%endif
+p.setSandboxManager(sm);
+
+Queue q();
+background sub () {
+    try {
+        ds.exec('insert into ' + tbl + ' values (1)');
+        {
+            File a();
+            a.open2(ENV.W_ARM, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+        }
+        q.push(p.callFunction('run_commit', ds));
+    } catch (hash<ExceptionInfo> ex) {
+        q.push('SETUP-FAIL: ' + ex.err + ': ' + ex.desc);
+    }
+}();
+
+{
+    File rf();
+    rf.open2(ENV.W_FIFO, O_RDONLY);
+    rf.readLine();
+}
+sm.requestInterrupt();
+{
+    File af();
+    af.open2(ENV.W_ACK_FIFO, O_WRONLY);
+    af.write(\"ok\\n\");
+}
+
+string res = q.get(25s);
+unlink(ENV.W_ARM);
+
+if (res != 'OK') {
+    printf(\"FAIL: commit did not succeed: %s\\n\", res);
+    exit(2);
+}
+if (is_file(ENV.W_CANCEL_FILE)) {
+    printf(\"FAIL: ct_cancel was invoked during %s\\n\", ENV.W_MODE);
+    exit(3);
+}
+if (!sm.isInterruptRequested()) {
+    printf(\"FAIL: interrupt flag was cleared\\n\");
+    exit(4);
+}
+sm.clearInterrupt();
+
+int cnt = observer.selectRow('select count(*) as c from ' + tbl).c;
+observer.rollback();
+if (cnt != 1) {
+    printf(\"FAIL: expected 1 committed row, got %d\\n\", cnt);
+    exit(5);
+}
+printf(\"PASS:%s\\n\", ENV.W_MODE);
+");
+        }
+
+        foreach string mode in (("commit_send", "commit_results")) {
+            string fifo = td.path + "/trig-" + mode + ".fifo";
+            string ackFifo = td.path + "/ack-" + mode + ".fifo";
+            string armFile = td.path + "/arm-" + mode;
+            string cancelFile = td.path + "/cancel-" + mode;
+            assertEq(0, system(sprintf("mkfifo %y %y", fifo, ackFifo)),
+                sprintf("created FIFOs for mode=%s", mode));
+
+            string cmd = sprintf("LD_PRELOAD=%y W_MODE=%y W_FIFO=%y W_ACK_FIFO=%y W_ARM=%y W_CANCEL_FILE=%y %y --enable-debug %y 2>&1",
+                shimSo, mode, fifo, ackFifo, armFile, cancelFile, QORE_ARGV[0], childScript);
+            int childRc;
+            string out = backquote(cmd, \childRc);
+            assertEq(0, childRc, sprintf("commit interrupt during mode=%s exited 0 (out=%y)", mode, out));
+            assertRegex("PASS:" + mode, out, sprintf("commit interrupt during mode=%s passed (out=%y)", mode, out));
+        }
+    }
+
+    #! SQL text COMMIT is not cancelled once sent; committing batches mark commit_outcome_unknown on post-send cancel,
+    #! while non-committing statements do not
+    testSqlCommitAndBatchCancel() {
+        if (PlatformOS != "Linux") {
+            testSkip(sprintf("LD_PRELOAD shim test requires Linux (PlatformOS=%y)", PlatformOS));
+        }
+
+        string shimSrc = get_script_dir() + "/sybase-cancel-window-shim.cpp";
+        if (!is_file(shimSrc)) {
+            testSkip(sprintf("shim source %y not found", shimSrc));
+        }
+
+        TmpDir td("sybase-sql-commit-cancel-");
+        string shimSo = td.path + "/shim.so";
+        int rc;
+        string buildOut = backquote(sprintf("g++ -shared -fPIC -O1 -o %y %y -ldl 2>&1", shimSo, shimSrc), \rc);
+        if (rc != 0) {
+            testSkip(sprintf("g++ unavailable or failed to build preload shim (rc=%d: %s)", rc, trim(buildOut)));
+        }
+
+        string childScript = td.path + "/child.qr";
+        {
+            File f();
+            f.open2(childScript, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+            f.write("%modern
+%no-child-restrictions
+%requires freetds
+
+Datasource ds(ENV.QORE_DB_CONNSTR_FREETDS);
+Datasource observer(ENV.QORE_DB_CONNSTR_FREETDS);
+ds.open();
+observer.open();
+on_exit {
+    ds.close();
+    observer.close();
+}
+
+string kind = ENV.W_KIND;
+string tbl = 'qore_sql_cm_' + kind;
+observer.execRaw(\"if object_id('\" + tbl + \"', 'U') is not null drop table \" + tbl);
+observer.commit();
+observer.exec('create table ' + tbl + ' (id int primary key)');
+observer.commit();
+on_exit {
+    try { ds.rollback(); } catch () {}
+    try { observer.execRaw(\"if object_id('\" + tbl + \"', 'U') is not null drop table \" + tbl); observer.commit(); } catch () {}
+}
+
+Program p(PO_NEW_STYLE | PO_REQUIRE_TYPES | PO_STRICT_ARGS);
+p.loadModule('freetds');
+p.parse('
+%modern
+hash<auto> sub run_op(Datasource ds, string kind, string tbl) {
+    try {
+        if (kind == \"sql_commit_exec\") {
+            ds.exec(\"commit\");
+        } else if (kind == \"sql_commit_raw\") {
+            ds.execRaw(\" -- head\\n/* c */ cOmMiT TRANSACTION;\");
+        } else if (kind == \"sql_commit_stmt\") {
+            AbstractSQLStatement st = ds.getSQLStatement();
+            st.prepare(\"commit\");
+            st.exec();
+        } else if (kind == \"batch_between\" || kind == \"batch_during\") {
+            ds.execRaw(\"insert into \" + tbl + \" values (1); commit\");
+        } else if (kind == \"select_commit_between\") {
+            ds.execRaw(\"select 1 commit\");
+        } else if (kind == \"select_join_between\") {
+            ds.select(\"select count(*) from \" + tbl + \" a join \" + tbl + \" b on a.id = b.id where a.id > 0 order by 1\");
+        } else if (kind == \"select_between\" || kind == \"select_during\") {
+            ds.select(\"select 1\");
+        }
+        return {\"ok\": True};
+    } catch (hash<ExceptionInfo> ex) {
+        return {\"ok\": False, \"err\": ex.err, \"desc\": ex.desc, \"unknown\": boolean(ex.arg.commit_outcome_unknown)};
+    }
+}
+', 'sql_cm_child');
+
+SandboxManager sm();
+sm.setNetworkDefaultPolicy(True);
+sm.setFilesystemDefaultPolicy(True);
+%ifdef HAVE_SANDBOX_RAW_DATASOURCE_POLICY
+sm.setRawDatasourcePolicy(True);
+%endif
+p.setSandboxManager(sm);
+
+Queue q();
+background sub () {
+    try {
+        if (kind =~ /^sql_commit_/) {
+            ds.exec('insert into ' + tbl + ' values (1)');
+        }
+        {
+            File a();
+            a.open2(ENV.W_ARM, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+        }
+        hash<auto> r = p.callFunction('run_op', ds, kind, tbl);
+        unlink(ENV.W_ARM);
+        try { ds.rollback(); } catch () {}
+        q.push(r);
+    } catch (hash<ExceptionInfo> ex) {
+        q.push({'ok': False, 'err': 'SETUP-FAIL', 'desc': ex.err + ': ' + ex.desc, 'unknown': False});
+    }
+}();
+
+{
+    File rf();
+    rf.open2(ENV.W_FIFO, O_RDONLY);
+    rf.readLine();
+}
+sm.requestInterrupt();
+{
+    File af();
+    af.open2(ENV.W_ACK_FIFO, O_WRONLY);
+    af.write(\"ok\\n\");
+}
+
+hash<auto> res = q.get(25s);
+unlink(ENV.W_ARM);
+sm.clearInterrupt();
+
+if (kind =~ /^sql_commit_/) {
+    if (!res.ok) {
+        printf(\"FAIL: %s failed: %y\\n\", kind, res);
+        exit(2);
+    }
+    if (is_file(ENV.W_CANCEL_FILE)) {
+        printf(\"FAIL: ct_cancel invoked during %s\\n\", kind);
+        exit(3);
+    }
+    int cnt = observer.selectRow('select count(*) as c from ' + tbl).c;
+    observer.rollback();
+    if (cnt != 1) {
+        printf(\"FAIL: expected 1 committed row for %s, got %d\\n\", kind, cnt);
+        exit(4);
+    }
+} else if (kind =~ /^batch_/ || kind == 'select_commit_between') {
+    if (res.ok) {
+        printf(\"FAIL: %s was not cancelled: %y\\n\", kind, res);
+        exit(5);
+    }
+    if (!res.unknown) {
+        printf(\"FAIL: %s missing commit_outcome_unknown: %y\\n\", kind, res);
+        exit(6);
+    }
+} else if (kind =~ /^select_/) {
+    if (res.ok) {
+        printf(\"FAIL: %s was not cancelled: %y\\n\", kind, res);
+        exit(7);
+    }
+    if (res.unknown) {
+        printf(\"FAIL: %s unexpectedly marked commit_outcome_unknown: %y\\n\", kind, res);
+        exit(8);
+    }
+}
+printf(\"PASS:%s\\n\", kind);
+");
+        }
+
+        list<hash<auto>> cases = (
+            {"kind": "sql_commit_exec", "mode": "commit_send"},
+            {"kind": "sql_commit_raw", "mode": "commit_results"},
+            {"kind": "sql_commit_stmt", "mode": "commit_send"},
+            {"kind": "batch_between", "mode": "between_send_results"},
+            {"kind": "batch_during", "mode": "during_results"},
+            {"kind": "select_between", "mode": "between_send_results"},
+            {"kind": "select_during", "mode": "during_results"},
+            {"kind": "select_join_between", "mode": "between_send_results"},
+            {"kind": "select_commit_between", "mode": "between_send_results"},
+        );
+        foreach hash<auto> c in (cases) {
+            string fifo = td.path + "/trig-" + c.kind + ".fifo";
+            string ackFifo = td.path + "/ack-" + c.kind + ".fifo";
+            string armFile = td.path + "/arm-" + c.kind;
+            string cancelFile = td.path + "/cancel-" + c.kind;
+            assertEq(0, system(sprintf("mkfifo %y %y", fifo, ackFifo)),
+                sprintf("created FIFOs for %s", c.kind));
+
+            string cmd = sprintf("LD_PRELOAD=%y W_KIND=%y W_MODE=%y W_FIFO=%y W_ACK_FIFO=%y W_ARM=%y W_CANCEL_FILE=%y %y --enable-debug %y 2>&1",
+                shimSo, c.kind, c.mode, fifo, ackFifo, armFile, cancelFile, QORE_ARGV[0], childScript);
+            int childRc;
+            string out = backquote(cmd, \childRc);
+            assertEq(0, childRc, sprintf("case %s exited 0 (out=%y)", c.kind, out));
+            assertRegex("PASS:" + c.kind, out, sprintf("case %s passed (out=%y)", c.kind, out));
+        }
     }
 }

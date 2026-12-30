@@ -87,7 +87,8 @@ static bool skip_delimited(const char*& s, char close) {
 }
 
 // The first character has already been consumed. Block comments nest in T-SQL.
-static bool skip_comment(char ch, const char*& s) {
+// Sets *unterminated to true if a block comment reaches the end of input unclosed.
+static bool skip_comment(char ch, const char*& s, bool* unterminated = nullptr) {
     if (ch == '-' && *s == '-') {
         s += strcspn(s, "\r\n");
         return true;
@@ -108,6 +109,9 @@ static bool skip_comment(char ch, const char*& s) {
             ++s;
         }
     }
+    if (depth && unterminated) {
+        *unterminated = true;
+    }
     return true;
 }
 
@@ -120,7 +124,14 @@ static bool is_name_char(char c) {
 static std::string next_batch_token(const char*& s) {
     while (*s) {
         char ch = *s++;
-        if (isspace(static_cast<unsigned char>(ch)) || skip_comment(ch, s)) {
+        if (isspace(static_cast<unsigned char>(ch))) {
+            continue;
+        }
+        bool unterminated = false;
+        if (skip_comment(ch, s, &unterminated)) {
+            if (unterminated) {
+                return "!";
+            }
             continue;
         }
         if (ch == '\'' || ch == '"' || ch == '[') {
@@ -171,6 +182,24 @@ public:
         }
         if (!statement(chained)) {
             return false;
+        }
+        while (take(";")) {
+        }
+        return word.empty();
+    }
+
+    bool isOnlyCommit() {
+        while (take(";")) {
+        }
+        if (!take("COMMIT")) {
+            return false;
+        }
+        if (take("TRAN") || take("TRANSACTION")) {
+            if (!word.empty() && word != ";" && !name()) {
+                return false;
+            }
+        } else {
+            take("WORK");
         }
         while (take(";")) {
         }
@@ -259,12 +288,29 @@ private:
 
     bool statement(bool chained) {
         if (take("SELECT")) {
-            do {
-                if (!(take("*") || value() || column())) {
-                    return false;
+            // A general SELECT (joins, aggregates, ORDER BY, LIKE, multi-predicate WHERE, etc.) cannot
+            // commit unless it contains INTO, a committing/DML/DDL/control keyword, FOR (e.g. FOR UPDATE,
+            // treated conservatively as may-commit), or another statement after ';'.
+            bool saw_semi = false;
+            while (!word.empty()) {
+                if (word == ";") {
+                    saw_semi = true;
+                } else {
+                    if (saw_semi) {
+                        return false;
+                    }
+                    if (word == "INTO" || word == "COMMIT" || word == "ROLLBACK" || word == "BEGIN"
+                            || word == "EXEC" || word == "EXECUTE" || word == "CALL" || word == "SET"
+                            || word == "CREATE" || word == "ALTER" || word == "DROP" || word == "TRUNCATE"
+                            || word == "INSERT" || word == "UPDATE" || word == "DELETE" || word == "MERGE"
+                            || word == "GRANT" || word == "REVOKE" || word == "DECLARE" || word == "IF"
+                            || word == "WHILE" || word == "FOR" || word == "!") {
+                        return false;
+                    }
                 }
-            } while (take(","));
-            return !take("FROM") || (column() && where());
+                word = next_batch_token(s);
+            }
+            return true;
         }
         if (take("SET")) {
             return (take("NOCOUNT") || take("XACT_ABORT") || take("ANSI_NULLS")
@@ -329,6 +375,10 @@ private:
 
 bool sybase_query::mayCommit(bool chained) const {
     return !SingleStatement(buff()).nonCommitting(chained);
+}
+
+bool sybase_query::isOnlyCommit() const {
+    return SingleStatement(buff()).isOnlyCommit();
 }
 
 // returns 0=OK, -1=error (exception raised)

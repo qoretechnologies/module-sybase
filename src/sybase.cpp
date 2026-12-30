@@ -396,9 +396,10 @@ static void sybase_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink)
 
     methods.add(QDBI_METHOD_OPT_SET, sybase_opt_set);
     methods.add(QDBI_METHOD_OPT_GET, sybase_opt_get);
-    // options other than sslmode and sslrootcert choose neither connection target nor credentials; with a Qore
-    // library that has destination options, sslmode and sslrootcert are registered with QDBI_OPT_DESTINATION and the
-    // remaining options are registered without QDBI_OPT_DESTINATION or QDBI_OPT_SENSITIVE, as the driver declares
+    // options other than no-process-defaults, sslmode, and sslrootcert choose neither connection target nor
+    // credentials; with a Qore library that has destination options, no-process-defaults, sslmode, and sslrootcert
+    // are registered with QDBI_OPT_DESTINATION and the remaining options are registered without QDBI_OPT_DESTINATION
+    // or QDBI_OPT_SENSITIVE, as the driver declares
     // DBI_CAP_DESTINATION_OPTIONS (qore#8346)
     auto register_plain_option = [&methods](const char* name, const char* desc, const QoreTypeInfo* type = nullptr,
             int flags = 0) {
@@ -438,6 +439,11 @@ static void sybase_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink)
         "accepted by Timezone::constructor() on the client (ie either a region name or a UTC offset like "
         "\"+01:00\"); if not set the server's time zone will be assumed to be the same as the client's",
         stringTypeInfo);
+    register_plain_option(SYBASE_OPT_NO_PROCESS_DEFAULTS, "when true, server, port, user, and password come only "
+        "from the datasource (explicit user, db, host, and port are required) and never from the process (such as "
+        "Kerberos tickets or TDSHOST/TDSPORT/TDSQUERY/DSQUERY); the library still reads its configuration "
+        "(freetds.conf, TDSVER) for TLS/encryption settings, instance name, protocol version, and its log",
+        boolTypeInfo, dest_opt_flags);
     register_plain_option(SYBASE_OPT_OPTIMIZED_DATE_BINDS, "when set, date/time values are bound with full "
         "resolution including microseconds, however this will cause any operations with date/time values with "
         "microseconds bound for DATETIME columns to fail, if this is not set, then date/time values are bound with "

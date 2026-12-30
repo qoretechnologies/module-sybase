@@ -224,6 +224,9 @@ public:
 
 private:
     DLLLOCAL bool lostPossibleCommit();
+    DLLLOCAL bool isOnlyCommit();
+    DLLLOCAL bool mayCommitAfterSend();
+    DLLLOCAL bool checkCancelAfterSend(ExceptionSink* xsink, const char* op = "operation");
 
     ss::SafePtr<sybase_query> query;
 
@@ -231,6 +234,8 @@ private:
     CS_COMMAND* m_cmd;
     CS_INT rowcount;
     ResType lastRes;
+    //! true once ct_send() has succeeded for the current command
+    bool sent = false;
     //! the total of the row counts read
     int64 total_rowcount = 0;
     //! true if the server reported a row count

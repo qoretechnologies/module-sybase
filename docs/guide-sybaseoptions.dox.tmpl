@@ -38,6 +38,13 @@
       offset (ex: \c "+01:00") to set the server's time zone rules; this is useful if connecting to a database server
       in a different time zone.  If this option is not set then the server's time zone is assumed to be the same as
       the client's time zone; see @ref sybase_timezoneguide.
+    - \c "no-process-defaults": accepts a boolean or one of the strings \c "true", \c "false", \c "yes", \c "no",
+      \c "on", \c "off", \c "1", or \c "0" (default \c False); when enabled, or whenever the connection is configured
+      by sandboxed code, the datasource must provide explicit \c user, \c db, \c host, and \c port values: server,
+      port, user, and password come only from the datasource and never from the process (such as Kerberos tickets or
+      \c TDSHOST / \c TDSPORT / \c TDSQUERY / \c DSQUERY).  FreeTDS still reads its configuration (\c freetds.conf,
+      \c TDSVER) for TLS/encryption settings, instance name, protocol version, and its log.  Registered with
+      \c QDBI_OPT_DESTINATION where supported.
     - \c "sslmode": controls TLS requirements for the connection: \c "disable", \c "prefer", \c "require",
       \c "verify-ca", or \c "verify-full" (default unset, meaning the client library default is used).  On the
       \c freetds driver, FreeTDS CT-Library (\c libct) does not expose a per-connection TLS enforcement API

@@ -199,6 +199,7 @@ int QoreSybaseBulkLoadState::cancelAndRollback(ExceptionSink* xsink, bool report
         QoreStringMaker rollback("rollback transaction %s", QORE_FREETDS_BULK_SAVEPOINT);
         ExceptionSink local_xsink;
         ExceptionSink* rollback_xsink = report_errors ? xsink : &local_xsink;
+        QoreCancelDeferralHelper cdh;
         if (conn.direct_execute(rollback.c_str(), rollback_xsink)) {
             rc = -1;
         }
@@ -387,10 +388,18 @@ int QoreSybaseBulkLoadState::initialize(const QoreString* table, const QoreListN
         cancelAndRollback(xsink, true);
         return -1;
     }
+    bool cancelled = false;
     {
         QoreSybaseCancelHelper cancel_helper(conn.getConnection());
-        ret = blk_init(descriptor, CS_BLK_IN, const_cast<CS_CHAR*>(table->c_str()),
-            static_cast<CS_INT>(table->size()));
+        cancelled = cancel_helper.checkCancel(xsink, "initializing FreeTDS bulk load");
+        if (!cancelled) {
+            ret = blk_init(descriptor, CS_BLK_IN, const_cast<CS_CHAR*>(table->c_str()),
+                static_cast<CS_INT>(table->size()));
+        }
+    }
+    if (cancelled) {
+        cancelAndRollback(xsink, true);
+        return -1;
     }
     if (ret != CS_SUCCEED) {
         conn.purge_messages(xsink);
@@ -748,11 +757,20 @@ int QoreSybaseBulkLoadState::sendRows(const QoreHashNode* rows, ExceptionSink* x
                 return -1;
             }
         }
-        CS_RETCODE ret;
+        CS_RETCODE ret = CS_FAIL;
+        bool cancelled = false;
         {
             QoreSybaseCancelHelper cancel_helper(conn.getConnection());
-            protocol_started = true;
-            ret = blk_rowxfer(descriptor);
+            cancelled = cancel_helper.checkCancel(xsink, "sending FreeTDS bulk-load row");
+            if (!cancelled) {
+                protocol_started = true;
+                ret = blk_rowxfer(descriptor);
+            }
+        }
+        if (cancelled) {
+            failed = true;
+            stream_ok = false;
+            return -1;
         }
         if (ret != CS_SUCCEED) {
             failed = true;
@@ -799,45 +817,57 @@ int QoreSybaseBulkLoadState::finish(bool success, ExceptionSink* xsink) {
     }
     if (native_success && protocol_started) {
         CS_INT copied = 0;
-        CS_RETCODE ret;
+        CS_RETCODE ret = CS_FAIL;
+        bool cancelled = false;
+        assert(savepoint);
         {
             QoreSybaseCancelHelper cancel_helper(conn.getConnection());
-            ret = blk_done(descriptor, CS_BLK_ALL, &copied);
-        }
-        int message_rc = conn.purge_messages(xsink);
-        CS_RETCODE drop_rc = CS_SUCCEED;
-        if (ret == CS_SUCCEED) {
-            // CS_BLK_ALL deinitializes the descriptor's BCP state, so release it here even when
-            // SQL Server reported a row error or the copied-row count is inconsistent.
-            drop_rc = blk_drop(descriptor);
-            descriptor = nullptr;
-        }
-        if (ret != CS_SUCCEED || message_rc) {
-            failed = true;
-            stream_ok = false;
-            native_success = false;
-            if (!*xsink) {
-                xsink->raiseException("DBI:FREETDS:BULK-LOAD-ERROR",
-                    "blk_done(CS_BLK_ALL) failed with error %d", ret);
+            cancelled = cancel_helper.checkCancel(xsink, "finalizing FreeTDS bulk load");
+            if (!cancelled) {
+                ret = blk_done(descriptor, CS_BLK_ALL, &copied);
             }
-            rc = -1;
-        } else if (rows_sent > static_cast<uint64_t>(std::numeric_limits<CS_INT>::max())
-            || copied != static_cast<CS_INT>(rows_sent)) {
+        }
+        if (cancelled) {
             failed = true;
             stream_ok = false;
             native_success = false;
-            xsink->raiseException("DBI:FREETDS:BULK-LOAD-ERROR",
-                "FreeTDS reported %d rows copied after sending %llu native rows", copied,
-                static_cast<unsigned long long>(rows_sent));
-            rc = -1;
-        } else if (drop_rc != CS_SUCCEED) {
-            xsink->raiseException("DBI:FREETDS:BULK-LOAD-ERROR",
-                "blk_drop() failed after native FreeTDS bulk loading with error %d", drop_rc);
-            native_success = false;
-            stream_ok = false;
             rc = -1;
         } else {
-            savepoint = false;
+            int message_rc = conn.purge_messages(xsink);
+            CS_RETCODE drop_rc = CS_SUCCEED;
+            if (ret == CS_SUCCEED) {
+                // CS_BLK_ALL deinitializes the descriptor's BCP state, so release it here even when
+                // SQL Server reported a row error or the copied-row count is inconsistent.
+                drop_rc = blk_drop(descriptor);
+                descriptor = nullptr;
+            }
+            if (ret != CS_SUCCEED || message_rc) {
+                failed = true;
+                stream_ok = false;
+                native_success = false;
+                if (!*xsink) {
+                    xsink->raiseException("DBI:FREETDS:BULK-LOAD-ERROR",
+                        "blk_done(CS_BLK_ALL) failed with error %d", ret);
+                }
+                rc = -1;
+            } else if (rows_sent > static_cast<uint64_t>(std::numeric_limits<CS_INT>::max())
+                || copied != static_cast<CS_INT>(rows_sent)) {
+                failed = true;
+                stream_ok = false;
+                native_success = false;
+                xsink->raiseException("DBI:FREETDS:BULK-LOAD-ERROR",
+                    "FreeTDS reported %d rows copied after sending %llu native rows", copied,
+                    static_cast<unsigned long long>(rows_sent));
+                rc = -1;
+            } else if (drop_rc != CS_SUCCEED) {
+                xsink->raiseException("DBI:FREETDS:BULK-LOAD-ERROR",
+                    "blk_drop() failed after native FreeTDS bulk loading with error %d", drop_rc);
+                native_success = false;
+                stream_ok = false;
+                rc = -1;
+            } else {
+                savepoint = false;
+            }
         }
     }
     if (!native_success && cancelAndRollback(xsink, true)) {
