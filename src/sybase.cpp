@@ -396,16 +396,24 @@ static void sybase_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink)
 
     methods.add(QDBI_METHOD_OPT_SET, sybase_opt_set);
     methods.add(QDBI_METHOD_OPT_GET, sybase_opt_get);
-    // the options choose nothing (no connection target, no credential): with a Qore library that has destination
-    // options, they are registered with option flags (without QDBI_OPT_DESTINATION and QDBI_OPT_SENSITIVE), as the
-    // driver declares DBI_CAP_DESTINATION_OPTIONS (qore#8346)
-    auto register_plain_option = [&methods](const char* name, const char* desc, const QoreTypeInfo* type = nullptr) {
+    // options other than no-process-defaults choose neither connection target nor credentials; with a Qore library
+    // that has destination options, no-process-defaults is registered with QDBI_OPT_DESTINATION and the remaining
+    // options are registered without QDBI_OPT_DESTINATION or QDBI_OPT_SENSITIVE, as the driver declares
+    // DBI_CAP_DESTINATION_OPTIONS (qore#8346)
+    auto register_plain_option = [&methods](const char* name, const char* desc, const QoreTypeInfo* type = nullptr,
+            int flags = 0) {
 #ifdef QORE_HAVE_DBI_DESTINATION_OPTIONS
-        methods.registerOption(name, desc, type, 0);
+        methods.registerOption(name, desc, type, flags);
 #else
+        (void)flags;
         methods.registerOption(name, desc, type);
 #endif
     };
+#ifdef QORE_HAVE_DBI_DESTINATION_OPTIONS
+    const int dest_opt_flags = QDBI_OPT_DESTINATION;
+#else
+    const int dest_opt_flags = 0;
+#endif
     register_plain_option(SYBASE_OPT_LOGIN_TIMEOUT, "login timeout in seconds; defaults to 60; 0 disables "
         "the timeout; takes effect on the next connection", bigIntTypeInfo);
     register_plain_option(SYBASE_OPT_MAX_RESPONSE_SIZE, "maximum cumulative response size in bytes per statement "
@@ -430,6 +438,11 @@ static void sybase_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink)
         "accepted by Timezone::constructor() on the client (ie either a region name or a UTC offset like "
         "\"+01:00\"); if not set the server's time zone will be assumed to be the same as the client's",
         stringTypeInfo);
+    register_plain_option(SYBASE_OPT_NO_PROCESS_DEFAULTS, "when true, server, port, user, and password come only "
+        "from the datasource (explicit user, db, host, and port are required) and never from the process (such as "
+        "Kerberos tickets or TDSHOST/TDSPORT/TDSQUERY/DSQUERY); the library still reads its configuration "
+        "(freetds.conf, TDSVER) for TLS/encryption settings, instance name, protocol version, and its log",
+        boolTypeInfo, dest_opt_flags);
     register_plain_option(SYBASE_OPT_OPTIMIZED_DATE_BINDS, "when set, date/time values are bound with full "
         "resolution including microseconds, however this will cause any operations with date/time values with "
         "microseconds bound for DATETIME columns to fail, if this is not set, then date/time values are bound with "

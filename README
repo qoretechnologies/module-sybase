@@ -7,6 +7,8 @@ Requires qore 0.9+ and either or both of:
 
 The "sybase" and "freetds" DBI drivers are built from the same source code.  They support all Qore DBI features including stored procedure execution and binding by value
 *) transaction management is supported
+*) transaction commits check for interrupts before sending and are not cancelled
+   once in flight
 *) automatic transparent character set conversion is supported when necessary
 *) threading support
 *) stored procedure support with direct binding and retrieving values

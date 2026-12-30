@@ -168,6 +168,18 @@ public:
     DLLLOCAL QoreSybaseCancelHelper(CS_CONNECTION* conn);
     DLLLOCAL ~QoreSybaseCancelHelper();
 
+    //! Re-checks for a program interrupt after registerCancelCallback() and before the CT-Lib call starts.
+    /** Closes the window between an earlier interrupt check and callback registration; a small residual
+        window remains between this check and the start of the blocking call inside CT-Lib.
+        @return true if interrupted (an exception was raised in xsink)
+    */
+    DLLLOCAL bool checkCancel(ExceptionSink* xsink, const char* op = "executing TDS operation") const {
+        return qore_check_cancel(xsink, op);
+    }
+
+    //! Returns true if the cancel callback fired and invoked ct_cancel()
+    DLLLOCAL bool wasCancelled() const;
+
     // Non-copyable
     QoreSybaseCancelHelper(const QoreSybaseCancelHelper&) = delete;
     QoreSybaseCancelHelper& operator=(const QoreSybaseCancelHelper&) = delete;
@@ -207,7 +219,7 @@ public:
     // returns -1
     DLLLOCAL void do_exception(ExceptionSink *xsink, const char *err, const char *fmt, ...);
     // returns 0=OK, -1=error (exception raised)
-    DLLLOCAL int direct_execute(const char *sql_text, ExceptionSink *xsink);
+    DLLLOCAL int direct_execute(const char *sql_text, ExceptionSink *xsink, bool allow_cancel = true);
 
     // returns 0=OK, -1=error (exception raised)
     DLLLOCAL int commit(ExceptionSink *xsink);
@@ -249,6 +261,7 @@ public:
     DLLLOCAL bool chainedModeKnown() const { return chained_mode_known; }
     DLLLOCAL void forgetChainedMode() { chained_mode_known = false; }
     DLLLOCAL static void raiseUnknownCommit(ExceptionSink* xsink, const char* err, const char* desc);
+    DLLLOCAL static void markCommitOutcomeUnknown(ExceptionSink* xsink);
 
     // invalidate / close any open statement
     DLLLOCAL void invalidateStatement() {
@@ -381,6 +394,7 @@ private:
 #endif
     const AbstractQoreZoneInfo* server_tz = nullptr;
     bool optimized_date_binds = false;
+    bool no_process_defaults = false;
 #ifndef SYBASE
     // issue #4321: TDS protocol version to set programmatically before connecting;
     // tds_version_set is false when not configured (use freetds.conf / FreeTDS default)
@@ -408,6 +422,7 @@ private:
 constexpr const char* SYBASE_OPT_OPTIMIZED_DATE_BINDS = "optimized-date-binds";
 constexpr const char* SYBASE_OPT_LOGIN_TIMEOUT = "login-timeout";
 constexpr const char* SYBASE_OPT_MAX_RESPONSE_SIZE = "max_response_size";
+constexpr const char* SYBASE_OPT_NO_PROCESS_DEFAULTS = "no-process-defaults";
 #ifndef SYBASE
 // issue #4321: option to set the TDS protocol version programmatically for ad-hoc
 // connections without requiring a freetds.conf entry

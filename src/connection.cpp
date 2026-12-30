@@ -37,6 +37,7 @@
 #endif
 
 #include "connection.h"
+#include "SybaseProcessDefaults.h"
 #include "TdsRedact.h"
 #if defined(FREETDS) && defined(HAVE_QORE_BULK_LOAD) && defined(HAVE_FREETDS_BULK)
 #include "bulk_load.h"
@@ -142,6 +143,7 @@ struct QoreSybaseCancelHelper::State {
     explicit State(CS_CONNECTION* conn) : conn(conn) {}
     std::mutex mutex;
     CS_CONNECTION* conn;
+    std::atomic<bool> invoked{false};
 };
 
 QoreSybaseCancelHelper::QoreSybaseCancelHelper(CS_CONNECTION* conn) {
@@ -149,9 +151,17 @@ QoreSybaseCancelHelper::QoreSybaseCancelHelper(CS_CONNECTION* conn) {
         state = std::make_shared<State>(conn);
         smh->registerCancelCallback(this, [state = state]() -> bool {
             std::lock_guard<std::mutex> lock(state->mutex);
-            return state->conn && ct_cancel(state->conn, nullptr, CS_CANCEL_ALL) == CS_SUCCEED;
+            if (!state->conn) {
+                return false;
+            }
+            state->invoked.store(true, std::memory_order_release);
+            return ct_cancel(state->conn, nullptr, CS_CANCEL_ALL) == CS_SUCCEED;
         });
     }
+}
+
+bool QoreSybaseCancelHelper::wasCancelled() const {
+    return state && state->invoked.load(std::memory_order_acquire);
 }
 
 QoreSybaseCancelHelper::~QoreSybaseCancelHelper() {
@@ -194,8 +204,28 @@ void connection::raiseUnknownCommit(ExceptionSink* xsink, const char* err, const
     xsink->raiseExceptionArg(err, arg.release(), "%s", desc);
 }
 
+void connection::markCommitOutcomeUnknown(ExceptionSink* xsink) {
+    if (!xsink || !xsink->isException()) {
+        return;
+    }
+    ReferenceHolder<QoreHashNode> info(xsink->getExceptionInfo(), xsink);
+    for (const QoreHashNode* ex = *info; ex; ex = ex->getKeyValue("next").get<const QoreHashNode>()) {
+        QoreValue old = ex->getKeyValue("arg");
+        ReferenceHolder<QoreHashNode> arg(new QoreHashNode(autoTypeInfo), xsink);
+        if (old.getType() == NT_HASH) {
+            arg->merge(old.get<const QoreHashNode>(), nullptr);
+        } else if (old) {
+            arg->setKeyValue("arg", old.refSelf(), nullptr);
+        }
+        arg->setKeyValue("commit_outcome_unknown", true, nullptr);
+        QoreStringValueHelper err(ex->getKeyValue("err"));
+        QoreStringValueHelper desc(ex->getKeyValue("desc"));
+        xsink->raiseException(new QoreStringNode(**err), new QoreStringNode(**desc), arg.release());
+    }
+}
+
 // FIXME: check for auto-reconnect here if ct_command fails
-int connection::direct_execute(const char* sql_text, ExceptionSink* xsink) {
+int connection::direct_execute(const char* sql_text, ExceptionSink* xsink, bool allow_cancel) {
     assert(sql_text && sql_text[0]);
 
     CS_COMMAND* cmd = 0;
@@ -215,19 +245,32 @@ int connection::direct_execute(const char* sql_text, ExceptionSink* xsink) {
     if (qore_check_cancel(xsink))
         return -1;
 
-    {
+    bool cancelled = false;
+    if (allow_cancel) {
         // Register cancel callback for interruptible execution
         QoreSybaseCancelHelper cancel_helper(m_connection);
+        cancelled = cancel_helper.checkCancel(xsink, "sending TDS command");
+        if (!cancelled) {
+            err = ct_send(cmd);
+        }
+    } else {
+        // Do not register QoreSybaseCancelHelper around COMMIT: once sent, cancelling with
+        // ct_cancel() leaves the transaction outcome unknown.
         err = ct_send(cmd);
+    }
+    if (cancelled) {
+        return -1;
     }
     if (err != CS_SUCCEED)
         do_exception(xsink, "TDS-EXEC-ERROR", "ct_send() failed");
 
     // no results expected
     CS_INT result_type;
-    {
+    if (allow_cancel) {
         // Register cancel callback for interruptible results fetch
         QoreSybaseCancelHelper cancel_helper(m_connection);
+        err = ct_results(cmd, &result_type);
+    } else {
         err = ct_results(cmd, &result_type);
     }
     if (err != CS_SUCCEED) {
@@ -249,9 +292,15 @@ int connection::direct_execute(const char* sql_text, ExceptionSink* xsink) {
                             "connection::direct_execute(): ct_results()"
                             " failed with result_type = %d", result_type);
 
-    {
+    if (allow_cancel) {
         // Move cancel helper outside the loop for efficiency
         QoreSybaseCancelHelper cancel_helper(m_connection);
+        while (true) {
+            err = ct_results(cmd, &result_type);
+            if (err != CS_SUCCEED)
+                break;
+        }
+    } else {
         while (true) {
             err = ct_results(cmd, &result_type);
             if (err != CS_SUCCEED)
@@ -694,9 +743,12 @@ int connection::commit(ExceptionSink *xsink) {
         return -1;
     }
 #endif
+    if (qore_check_cancel(xsink, "committing TDS transaction")) {
+        return -1;
+    }
     // first clear any pending results in case a statement was in progress (does not clear any actions already effected with exec())
     ct_cancel(m_connection, 0, CS_CANCEL_ALL);
-    return direct_execute("commit", xsink);
+    return direct_execute("commit", xsink, false);
 }
 
 // returns 0=OK, -1=error (exception raised)
@@ -746,6 +798,15 @@ int connection::init(const char* username,
     }
     */
 
+    // Check whether this connection is allowed to use process defaults (Kerberos ticket, freetds.conf, TDS*)
+    bool host_values = true;
+    if (qore_sybase_defaults::check_chooser(ds, host_values, xsink)) {
+        return -1;
+    }
+    if (!host_values && qore_sybase_defaults::check_values(username, dbname, hostname, port, xsink)) {
+        return -1;
+    }
+
     CS_RETCODE ret = ct_con_alloc(m_context.get_context(), &m_connection);
     if (ret != CS_SUCCEED) {
         xsink->raiseException("TDS-CTLIB-CREATE-CONNECTION", "ct_con_alloc() failed with error %d", ret);
@@ -765,6 +826,9 @@ int connection::init(const char* username,
     if (options) {
         QoreValue value = options->getKeyValue(SYBASE_OPT_LOGIN_TIMEOUT);
         if (!value.isNothing() && parse_login_timeout(value, timeout, xsink)) {
+            return -1;
+        }
+        if (qore_sybase_defaults::wants_no_process_defaults(options, no_process_defaults, xsink)) {
             return -1;
         }
     }
@@ -1404,6 +1468,15 @@ DLLLOCAL int connection::setOption(const char* opt, QoreValue val, ExceptionSink
         return 0;
     }
 
+    if (!strcasecmp(opt, SYBASE_OPT_NO_PROCESS_DEFAULTS)) {
+        bool on = false;
+        if (qore_sybase_defaults::parse_no_process_defaults(val, on, xsink)) {
+            return -1;
+        }
+        no_process_defaults = on;
+        return 0;
+    }
+
     if (!strcasecmp(opt, SYBASE_OPT_OPTIMIZED_DATE_BINDS)) {
         optimized_date_binds = true;
         return 0;
@@ -1447,6 +1520,10 @@ DLLLOCAL QoreValue connection::getOption(const char* opt) {
 
     if (!strcasecmp(opt, DBI_OPT_TIMEZONE)) {
         return new QoreStringNode(tz_get_region_name(getTZ()));
+    }
+
+    if (!strcasecmp(opt, SYBASE_OPT_NO_PROCESS_DEFAULTS)) {
+        return no_process_defaults;
     }
 
     if (!strcasecmp(opt, SYBASE_OPT_OPTIMIZED_DATE_BINDS)) {
