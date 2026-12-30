@@ -39,6 +39,7 @@
 #include "qore/ExceptionSink.h"
 #include "qore/QoreSandboxManager.h"
 
+#include "SybaseTlsOptions.h"
 #include "command.h"
 #include "dbmodulewrap.h"
 #include "statement.h"
@@ -375,17 +376,12 @@ public:
 #endif
 
     //! TLS mode requested for a TDS connection (qore#9898)
-    enum class SslMode {
-        Unset,
-        Disable,
-        Prefer,
-        Require,
-        VerifyCa,
-        VerifyFull,
-    };
+    using SslMode = SybaseSslMode;
 
     DLLLOCAL static int parseSslMode(QoreValue val, SslMode& mode, ExceptionSink* xsink);
-    DLLLOCAL static const char* sslModeString(SslMode mode);
+    DLLLOCAL static const char* sslModeString(SslMode mode) {
+        return sybase_ssl_mode_string(mode);
+    }
     DLLLOCAL static int parseSslRootCert(QoreValue val, std::string& path, ExceptionSink* xsink);
 
 private:

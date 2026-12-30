@@ -449,12 +449,12 @@ static void sybase_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink)
         "microseconds bound for DATETIME columns to fail, if this is not set, then date/time values are bound with "
         "an approach that works for all columns but gives a maximum of 1/300 second resolution");
     register_plain_option(SYBASE_OPT_SSLMODE, "TLS mode for the connection: 'disable', 'prefer', 'require', "
-        "'verify-ca', or 'verify-full'; when unset or 'prefer', the client default is used; modes that the linked "
-        "CT-Library client cannot enforce raise TDS-OPTION-ERROR before connecting; takes effect on the next "
+        "'verify-ca', or 'verify-full'; when unset or 'prefer', the client default is used; all other modes raise "
+        "TDS-OPTION-ERROR before connecting because CT-Library cannot enforce transport TLS per connection; takes "
+        "effect on the next connection", stringTypeInfo, dest_opt_flags);
+    register_plain_option(SYBASE_OPT_SSLROOTCERT, "path to a PEM CA certificate file; raises TDS-OPTION-ERROR "
+        "before connecting because CT-Library cannot enforce transport TLS per connection; takes effect on the next "
         "connection", stringTypeInfo, dest_opt_flags);
-    register_plain_option(SYBASE_OPT_SSLROOTCERT, "path to a PEM CA certificate file; raises TDS-OPTION-ERROR when "
-        "the linked CT-Library client cannot enforce a per-connection CA file; takes effect on the next connection",
-        stringTypeInfo, dest_opt_flags);
 #ifndef SYBASE
     register_plain_option(SYBASE_OPT_TDS_VERSION, "sets the TDS protocol version used for the connection; this "
         "allows ad-hoc connections to be made without requiring a freetds.conf entry for the server; the value "

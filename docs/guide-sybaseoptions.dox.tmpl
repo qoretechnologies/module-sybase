@@ -46,16 +46,16 @@
       \c TDSVER) for TLS/encryption settings, instance name, protocol version, and its log.  Registered with
       \c QDBI_OPT_DESTINATION where supported.
     - \c "sslmode": controls TLS requirements for the connection: \c "disable", \c "prefer", \c "require",
-      \c "verify-ca", or \c "verify-full" (default unset, meaning the client library default is used).  On the
-      \c freetds driver, FreeTDS CT-Library (\c libct) does not expose a per-connection TLS enforcement API
-      (\c CS_SEC_ENCRYPTION is a no-op in FreeTDS), so any mode other than \c "prefer" raises \c TDS-OPTION-ERROR
-      before connecting (configure TLS in \c freetds.conf instead).  On the \c sybase driver (SAP Open Client),
-      \c "require" sets \c CS_SEC_ENCRYPTION; modes that SAP CT-Library cannot enforce (\c "disable", \c "verify-ca",
-      \c "verify-full") raise \c TDS-OPTION-ERROR before connecting.  Registered with \c QDBI_OPT_DESTINATION where
+      \c "verify-ca", or \c "verify-full" (default unset, meaning the client library default is used).  Neither
+      FreeTDS CT-Library (\c libct) nor SAP Open Client CT-Library exposes a per-connection property that guarantees
+      transport-layer TLS, so any mode other than \c "prefer" raises \c TDS-OPTION-ERROR before connecting: configure
+      TLS in \c freetds.conf for the \c freetds driver, or via the \c ssl keyword in the server's \c interfaces /
+      directory entry (and \c libtcl.cfg) for the \c sybase driver.  Registered with \c QDBI_OPT_DESTINATION where
       supported.
-    - \c "sslrootcert": path to a PEM CA certificate file; raises \c TDS-OPTION-ERROR before connecting when the
-      linked CT-Library client cannot enforce a per-connection CA file (on FreeTDS, configure \c cafile in
-      \c freetds.conf).  Registered with \c QDBI_OPT_DESTINATION where supported.
+    - \c "sslrootcert": path to a PEM CA certificate file; raises \c TDS-OPTION-ERROR before connecting because
+      neither CT-Library driver can enforce transport-layer TLS per connection (configure \c cafile and TLS in
+      \c freetds.conf for \c freetds, or via the server's \c interfaces / directory entry and \c libtcl.cfg for
+      \c sybase).  Registered with \c QDBI_OPT_DESTINATION where supported.
     - \c "optimized-date-binds": when set, date/time values are bound with full resolution including microseconds,
       however this will cause any operations with date/time values with microseconds bound for \c DATETIME columns to
       fail; if this is not set, then date/time values are bound with an approach that works for all columns but gives

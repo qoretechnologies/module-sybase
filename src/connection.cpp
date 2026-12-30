@@ -970,54 +970,15 @@ int connection::init(const char* username,
             }
         }
 
-        if (!ssl_root_cert.empty()) {
 #ifdef SYBASE
-            xsink->raiseException("TDS-OPTION-ERROR", "the '%s' option cannot be enforced by the Sybase CT-Library "
-                "client", SYBASE_OPT_SSLROOTCERT);
+        constexpr bool is_sybase_driver = true;
 #else
-            xsink->raiseException("TDS-OPTION-ERROR", "the '%s' option cannot be enforced by the FreeTDS CT-Library "
-                "client; configure 'cafile' in freetds.conf", SYBASE_OPT_SSLROOTCERT);
+        constexpr bool is_sybase_driver = false;
 #endif
+        std::string tls_err;
+        if (sybase_check_tls_options(is_sybase_driver, ssl_mode, ssl_root_cert, tls_err)) {
+            xsink->raiseException("TDS-OPTION-ERROR", "%s", tls_err.c_str());
             return -1;
-        }
-
-        switch (ssl_mode) {
-            case SslMode::Unset:
-            case SslMode::Prefer:
-                break;
-
-            case SslMode::Require: {
-#ifdef SYBASE
-                CS_BOOL enc_on = CS_TRUE;
-                ret = ct_con_props(m_connection, CS_SET, CS_SEC_ENCRYPTION, &enc_on, CS_UNUSED, nullptr);
-                if (ret != CS_SUCCEED) {
-                    xsink->raiseException("TDS-OPTION-ERROR", "ct_con_props(CS_SEC_ENCRYPTION) failed with error %d; "
-                        "cannot enforce sslmode 'require'", ret);
-                    return -1;
-                }
-                break;
-#else
-                // FreeTDS CT-Library does not implement CS_SEC_ENCRYPTION (ct_con_props returns CS_SUCCEED as a
-                // no-op without enabling TLS in the PRELOGIN packet); refuse rather than silently connecting in
-                // plaintext.
-                xsink->raiseException("TDS-OPTION-ERROR", "sslmode 'require' cannot be enforced by the FreeTDS "
-                    "CT-Library client; configure 'encryption = require' in freetds.conf");
-                return -1;
-#endif
-            }
-
-            case SslMode::Disable:
-            case SslMode::VerifyCa:
-            case SslMode::VerifyFull: {
-#ifdef SYBASE
-                xsink->raiseException("TDS-OPTION-ERROR", "sslmode '%s' cannot be enforced by the Sybase CT-Library "
-                    "client", sslModeString(ssl_mode));
-#else
-                xsink->raiseException("TDS-OPTION-ERROR", "sslmode '%s' cannot be enforced by the FreeTDS CT-Library "
-                    "client; configure TLS in freetds.conf", sslModeString(ssl_mode));
-#endif
-                return -1;
-            }
         }
     }
 
@@ -1539,17 +1500,6 @@ int connection::parseSslMode(QoreValue val, SslMode& mode, ExceptionSink* xsink)
     xsink->raiseException("TDS-OPTION-ERROR", "invalid value for the '%s' option; expecting one of: "
         "\"disable\", \"prefer\", \"require\", \"verify-ca\", \"verify-full\"", SYBASE_OPT_SSLMODE);
     return -1;
-}
-
-const char* connection::sslModeString(SslMode mode) {
-    switch (mode) {
-        case SslMode::Disable:    return "disable";
-        case SslMode::Prefer:     return "prefer";
-        case SslMode::Require:    return "require";
-        case SslMode::VerifyCa:   return "verify-ca";
-        case SslMode::VerifyFull: return "verify-full";
-        default:                  return nullptr;
-    }
 }
 
 int connection::parseSslRootCert(QoreValue val, std::string& path, ExceptionSink* xsink) {

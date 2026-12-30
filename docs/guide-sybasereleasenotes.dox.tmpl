@@ -5,8 +5,9 @@
     @tableofcontents
 
     @section sybase_1_8 sybase Driver Version 1.8
-    - added the \c "sslmode" and \c "sslrootcert" datasource options, failing closed with \c TDS-OPTION-ERROR when
-      the linked CT-Library client cannot enforce the requested TLS setting (see @ref sybaseoptionsguide;
+    - added the \c "sslmode" and \c "sslrootcert" datasource options, failing closed with \c TDS-OPTION-ERROR before
+      connecting for all modes other than \c "prefer" (and for \c "sslrootcert") on both \c freetds and \c sybase
+      because CT-Library cannot enforce transport-layer TLS per connection (see @ref sybaseoptionsguide;
       <a href="https://github.com/qoretechnologies/qore/issues/9898">issue 9898</a>)
 
     @section sybase_1_7 sybase Driver Version 1.7
