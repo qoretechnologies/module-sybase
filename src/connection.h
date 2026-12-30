@@ -361,6 +361,20 @@ public:
     DLLLOCAL static const char* tdsVersionString(CS_INT ver);
 #endif
 
+    //! TLS mode requested for a TDS connection (qore#9898)
+    enum class SslMode {
+        Unset,
+        Disable,
+        Prefer,
+        Require,
+        VerifyCa,
+        VerifyFull,
+    };
+
+    DLLLOCAL static int parseSslMode(QoreValue val, SslMode& mode, ExceptionSink* xsink);
+    DLLLOCAL static const char* sslModeString(SslMode mode);
+    DLLLOCAL static int parseSslRootCert(QoreValue val, std::string& path, ExceptionSink* xsink);
+
 private:
 
     context m_context;
@@ -387,6 +401,10 @@ private:
     CS_INT tds_version = CS_TDS_AUTO;
     bool tds_version_set = false;
 #endif
+    SslMode ssl_mode = SslMode::Unset;
+    bool ssl_mode_set = false;
+    std::string ssl_root_cert;
+    bool ssl_root_cert_set = false;
 
     stmt_t* stmt = nullptr;
     int call_depth = 0;
@@ -408,6 +426,8 @@ private:
 constexpr const char* SYBASE_OPT_OPTIMIZED_DATE_BINDS = "optimized-date-binds";
 constexpr const char* SYBASE_OPT_LOGIN_TIMEOUT = "login-timeout";
 constexpr const char* SYBASE_OPT_MAX_RESPONSE_SIZE = "max_response_size";
+constexpr const char* SYBASE_OPT_SSLMODE = "sslmode";
+constexpr const char* SYBASE_OPT_SSLROOTCERT = "sslrootcert";
 #ifndef SYBASE
 // issue #4321: option to set the TDS protocol version programmatically for ad-hoc
 // connections without requiring a freetds.conf entry

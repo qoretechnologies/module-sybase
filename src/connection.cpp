@@ -881,6 +881,82 @@ int connection::init(const char* username,
     }
 #endif
 
+    // issue #9898: enforce sslmode / sslrootcert before connecting (fail closed when the client library cannot
+    // enforce the requested option)
+    {
+        const QoreHashNode* opts = ds->getConnectOptions();
+        if (opts) {
+            if (!ssl_mode_set) {
+                QoreValue v = opts->getKeyValue(SYBASE_OPT_SSLMODE);
+                if (!v.isNothing()) {
+                    if (parseSslMode(v, ssl_mode, xsink)) {
+                        return -1;
+                    }
+                    ssl_mode_set = (ssl_mode != SslMode::Unset);
+                }
+            }
+            if (!ssl_root_cert_set) {
+                QoreValue v = opts->getKeyValue(SYBASE_OPT_SSLROOTCERT);
+                if (!v.isNothing()) {
+                    if (parseSslRootCert(v, ssl_root_cert, xsink)) {
+                        return -1;
+                    }
+                    ssl_root_cert_set = !ssl_root_cert.empty();
+                }
+            }
+        }
+
+        if (!ssl_root_cert.empty()) {
+#ifdef SYBASE
+            xsink->raiseException("TDS-OPTION-ERROR", "the '%s' option cannot be enforced by the Sybase CT-Library "
+                "client", SYBASE_OPT_SSLROOTCERT);
+#else
+            xsink->raiseException("TDS-OPTION-ERROR", "the '%s' option cannot be enforced by the FreeTDS CT-Library "
+                "client; configure 'cafile' in freetds.conf", SYBASE_OPT_SSLROOTCERT);
+#endif
+            return -1;
+        }
+
+        switch (ssl_mode) {
+            case SslMode::Unset:
+            case SslMode::Prefer:
+                break;
+
+            case SslMode::Require: {
+#ifdef SYBASE
+                CS_BOOL enc_on = CS_TRUE;
+                ret = ct_con_props(m_connection, CS_SET, CS_SEC_ENCRYPTION, &enc_on, CS_UNUSED, nullptr);
+                if (ret != CS_SUCCEED) {
+                    xsink->raiseException("TDS-OPTION-ERROR", "ct_con_props(CS_SEC_ENCRYPTION) failed with error %d; "
+                        "cannot enforce sslmode 'require'", ret);
+                    return -1;
+                }
+                break;
+#else
+                // FreeTDS CT-Library does not implement CS_SEC_ENCRYPTION (ct_con_props returns CS_SUCCEED as a
+                // no-op without enabling TLS in the PRELOGIN packet); refuse rather than silently connecting in
+                // plaintext.
+                xsink->raiseException("TDS-OPTION-ERROR", "sslmode 'require' cannot be enforced by the FreeTDS "
+                    "CT-Library client; configure 'encryption = require' in freetds.conf");
+                return -1;
+#endif
+            }
+
+            case SslMode::Disable:
+            case SslMode::VerifyCa:
+            case SslMode::VerifyFull: {
+#ifdef SYBASE
+                xsink->raiseException("TDS-OPTION-ERROR", "sslmode '%s' cannot be enforced by the Sybase CT-Library "
+                    "client", sslModeString(ssl_mode));
+#else
+                xsink->raiseException("TDS-OPTION-ERROR", "sslmode '%s' cannot be enforced by the FreeTDS CT-Library "
+                    "client; configure TLS in freetds.conf", sslModeString(ssl_mode));
+#endif
+                return -1;
+            }
+        }
+    }
+
     // Check for interrupt before connection
     if (qore_check_cancel(xsink)) {
         return -1;
@@ -1362,6 +1438,76 @@ const char* connection::tdsVersionString(CS_INT ver) {
 }
 #endif
 
+int connection::parseSslMode(QoreValue val, SslMode& mode, ExceptionSink* xsink) {
+    if (val.isNothing()) {
+        mode = SslMode::Unset;
+        return 0;
+    }
+    if (val.getType() == NT_STRING) {
+        QoreStringValueHelper str(val);
+        QoreString v(*str);
+        v.trim();
+        if (v.empty()) {
+            mode = SslMode::Unset;
+            return 0;
+        }
+        if (!strcasecmp(v.c_str(), "disable")) {
+            mode = SslMode::Disable;
+            return 0;
+        }
+        if (!strcasecmp(v.c_str(), "prefer")) {
+            mode = SslMode::Prefer;
+            return 0;
+        }
+        if (!strcasecmp(v.c_str(), "require")) {
+            mode = SslMode::Require;
+            return 0;
+        }
+        if (!strcasecmp(v.c_str(), "verify-ca")) {
+            mode = SslMode::VerifyCa;
+            return 0;
+        }
+        if (!strcasecmp(v.c_str(), "verify-full")) {
+            mode = SslMode::VerifyFull;
+            return 0;
+        }
+    }
+    xsink->raiseException("TDS-OPTION-ERROR", "invalid value for the '%s' option; expecting one of: "
+        "\"disable\", \"prefer\", \"require\", \"verify-ca\", \"verify-full\"", SYBASE_OPT_SSLMODE);
+    return -1;
+}
+
+const char* connection::sslModeString(SslMode mode) {
+    switch (mode) {
+        case SslMode::Disable:    return "disable";
+        case SslMode::Prefer:     return "prefer";
+        case SslMode::Require:    return "require";
+        case SslMode::VerifyCa:   return "verify-ca";
+        case SslMode::VerifyFull: return "verify-full";
+        default:                  return nullptr;
+    }
+}
+
+int connection::parseSslRootCert(QoreValue val, std::string& path, ExceptionSink* xsink) {
+    if (val.isNothing()) {
+        path.clear();
+        return 0;
+    }
+    if (val.getType() == NT_STRING) {
+        QoreStringValueHelper str(val);
+        if (memchr(str->c_str(), '\0', str->size())) {
+            xsink->raiseException("TDS-OPTION-ERROR", "the '%s' option must not contain embedded NUL bytes",
+                SYBASE_OPT_SSLROOTCERT);
+            return -1;
+        }
+        path.assign(str->c_str(), str->size());
+        return 0;
+    }
+    xsink->raiseException("TDS-OPTION-ERROR", "the value of the '%s' option must be a string path to a PEM CA "
+        "certificate file", SYBASE_OPT_SSLROOTCERT);
+    return -1;
+}
+
 DLLLOCAL int connection::setOption(const char* opt, QoreValue val, ExceptionSink* xsink) {
     if (!strcasecmp(opt, SYBASE_OPT_LOGIN_TIMEOUT)) {
         CS_INT timeout;
@@ -1409,6 +1555,26 @@ DLLLOCAL int connection::setOption(const char* opt, QoreValue val, ExceptionSink
         return 0;
     }
 
+    if (!strcasecmp(opt, SYBASE_OPT_SSLMODE)) {
+        SslMode mode;
+        if (parseSslMode(val, mode, xsink)) {
+            return -1;
+        }
+        ssl_mode = mode;
+        ssl_mode_set = (mode != SslMode::Unset);
+        return 0;
+    }
+
+    if (!strcasecmp(opt, SYBASE_OPT_SSLROOTCERT)) {
+        std::string path;
+        if (parseSslRootCert(val, path, xsink)) {
+            return -1;
+        }
+        ssl_root_cert = std::move(path);
+        ssl_root_cert_set = !ssl_root_cert.empty();
+        return 0;
+    }
+
 #ifndef SYBASE
     if (!strcasecmp(opt, SYBASE_OPT_TDS_VERSION)) {
         CS_INT ver;
@@ -1451,6 +1617,15 @@ DLLLOCAL QoreValue connection::getOption(const char* opt) {
 
     if (!strcasecmp(opt, SYBASE_OPT_OPTIMIZED_DATE_BINDS)) {
         return optimized_date_binds;
+    }
+
+    if (!strcasecmp(opt, SYBASE_OPT_SSLMODE)) {
+        const char* str = sslModeString(ssl_mode);
+        return str ? new QoreStringNode(str) : QoreValue();
+    }
+
+    if (!strcasecmp(opt, SYBASE_OPT_SSLROOTCERT)) {
+        return ssl_root_cert.empty() ? QoreValue() : new QoreStringNode(ssl_root_cert);
     }
 
 #ifndef SYBASE

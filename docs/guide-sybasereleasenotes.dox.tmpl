@@ -5,6 +5,9 @@
     @tableofcontents
 
     @section sybase_1_6 sybase Driver Version 1.6
+    - added the \c "sslmode" and \c "sslrootcert" datasource options, failing closed with \c TDS-OPTION-ERROR when
+      the linked CT-Library client cannot enforce the requested TLS setting (see @ref sybaseoptionsguide;
+      <a href="https://github.com/qoretechnologies/qore/issues/9898">issue 9898</a>)
     - added the \c "max_response_size" option to cap the cumulative response size per statement execution, raising
       \c DBI:FREETDS:RESPONSE-SIZE-ERROR / \c DBI:SYBASE:RESPONSE-SIZE-ERROR when exceeded (see @ref sybaseoptionsguide)
     - in the \c freetds driver, values of more than 1 MiB are returned completely; before, they were cut without an

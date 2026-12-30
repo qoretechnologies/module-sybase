@@ -396,16 +396,24 @@ static void sybase_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink)
 
     methods.add(QDBI_METHOD_OPT_SET, sybase_opt_set);
     methods.add(QDBI_METHOD_OPT_GET, sybase_opt_get);
-    // the options choose nothing (no connection target, no credential): with a Qore library that has destination
-    // options, they are registered with option flags (without QDBI_OPT_DESTINATION and QDBI_OPT_SENSITIVE), as the
-    // driver declares DBI_CAP_DESTINATION_OPTIONS (qore#8346)
-    auto register_plain_option = [&methods](const char* name, const char* desc, const QoreTypeInfo* type = nullptr) {
+    // options other than sslmode and sslrootcert choose neither connection target nor credentials; with a Qore
+    // library that has destination options, sslmode and sslrootcert are registered with QDBI_OPT_DESTINATION and the
+    // remaining options are registered without QDBI_OPT_DESTINATION or QDBI_OPT_SENSITIVE, as the driver declares
+    // DBI_CAP_DESTINATION_OPTIONS (qore#8346)
+    auto register_plain_option = [&methods](const char* name, const char* desc, const QoreTypeInfo* type = nullptr,
+            int flags = 0) {
 #ifdef QORE_HAVE_DBI_DESTINATION_OPTIONS
-        methods.registerOption(name, desc, type, 0);
+        methods.registerOption(name, desc, type, flags);
 #else
+        (void)flags;
         methods.registerOption(name, desc, type);
 #endif
     };
+#ifdef QORE_HAVE_DBI_DESTINATION_OPTIONS
+    const int dest_opt_flags = QDBI_OPT_DESTINATION;
+#else
+    const int dest_opt_flags = 0;
+#endif
     register_plain_option(SYBASE_OPT_LOGIN_TIMEOUT, "login timeout in seconds; defaults to 60; 0 disables "
         "the timeout; takes effect on the next connection", bigIntTypeInfo);
     register_plain_option(SYBASE_OPT_MAX_RESPONSE_SIZE, "maximum cumulative response size in bytes per statement "
@@ -434,6 +442,13 @@ static void sybase_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink)
         "resolution including microseconds, however this will cause any operations with date/time values with "
         "microseconds bound for DATETIME columns to fail, if this is not set, then date/time values are bound with "
         "an approach that works for all columns but gives a maximum of 1/300 second resolution");
+    register_plain_option(SYBASE_OPT_SSLMODE, "TLS mode for the connection: 'disable', 'prefer', 'require', "
+        "'verify-ca', or 'verify-full'; when unset or 'prefer', the client default is used; modes that the linked "
+        "CT-Library client cannot enforce raise TDS-OPTION-ERROR before connecting; takes effect on the next "
+        "connection", stringTypeInfo, dest_opt_flags);
+    register_plain_option(SYBASE_OPT_SSLROOTCERT, "path to a PEM CA certificate file; raises TDS-OPTION-ERROR when "
+        "the linked CT-Library client cannot enforce a per-connection CA file; takes effect on the next connection",
+        stringTypeInfo, dest_opt_flags);
 #ifndef SYBASE
     register_plain_option(SYBASE_OPT_TDS_VERSION, "sets the TDS protocol version used for the connection; this "
         "allows ad-hoc connections to be made without requiring a freetds.conf entry for the server; the value "
