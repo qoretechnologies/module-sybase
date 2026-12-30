@@ -5,6 +5,8 @@
     @tableofcontents
 
     @section sybase_1_7 sybase Driver Version 1.7
+    - a sandbox or thread interrupt arriving during a commit (or a committing native bulk-load finish) no longer cancels
+      the in-flight commit with \c ct_cancel(); interrupts are checked before sending (see @ref sybasetrans)
     - added the \c "no-process-defaults" option and required explicit \c user, \c db, \c host, and \c port values for
       sandboxed callers so server, port, user, and password come only from the datasource (see @ref sybaseoptionsguide
       and @ref sybasesandbox)

@@ -196,7 +196,7 @@ void connection::raiseUnknownCommit(ExceptionSink* xsink, const char* err, const
 }
 
 // FIXME: check for auto-reconnect here if ct_command fails
-int connection::direct_execute(const char* sql_text, ExceptionSink* xsink) {
+int connection::direct_execute(const char* sql_text, ExceptionSink* xsink, bool allow_cancel) {
     assert(sql_text && sql_text[0]);
 
     CS_COMMAND* cmd = 0;
@@ -217,13 +217,17 @@ int connection::direct_execute(const char* sql_text, ExceptionSink* xsink) {
         return -1;
 
     bool cancelled = false;
-    {
+    if (allow_cancel) {
         // Register cancel callback for interruptible execution
         QoreSybaseCancelHelper cancel_helper(m_connection);
         cancelled = cancel_helper.checkCancel(xsink, "sending TDS command");
         if (!cancelled) {
             err = ct_send(cmd);
         }
+    } else {
+        // Do not register QoreSybaseCancelHelper around COMMIT: once sent, cancelling with
+        // ct_cancel() leaves the transaction outcome unknown.
+        err = ct_send(cmd);
     }
     if (cancelled) {
         return -1;
@@ -233,9 +237,11 @@ int connection::direct_execute(const char* sql_text, ExceptionSink* xsink) {
 
     // no results expected
     CS_INT result_type;
-    {
+    if (allow_cancel) {
         // Register cancel callback for interruptible results fetch
         QoreSybaseCancelHelper cancel_helper(m_connection);
+        err = ct_results(cmd, &result_type);
+    } else {
         err = ct_results(cmd, &result_type);
     }
     if (err != CS_SUCCEED) {
@@ -257,9 +263,15 @@ int connection::direct_execute(const char* sql_text, ExceptionSink* xsink) {
                             "connection::direct_execute(): ct_results()"
                             " failed with result_type = %d", result_type);
 
-    {
+    if (allow_cancel) {
         // Move cancel helper outside the loop for efficiency
         QoreSybaseCancelHelper cancel_helper(m_connection);
+        while (true) {
+            err = ct_results(cmd, &result_type);
+            if (err != CS_SUCCEED)
+                break;
+        }
+    } else {
         while (true) {
             err = ct_results(cmd, &result_type);
             if (err != CS_SUCCEED)
@@ -702,9 +714,12 @@ int connection::commit(ExceptionSink *xsink) {
         return -1;
     }
 #endif
+    if (qore_check_cancel(xsink, "committing TDS transaction")) {
+        return -1;
+    }
     // first clear any pending results in case a statement was in progress (does not clear any actions already effected with exec())
     ct_cancel(m_connection, 0, CS_CANCEL_ALL);
-    return direct_execute("commit", xsink);
+    return direct_execute("commit", xsink, false);
 }
 
 // returns 0=OK, -1=error (exception raised)

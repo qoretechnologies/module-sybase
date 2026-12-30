@@ -216,7 +216,7 @@ public:
     // returns -1
     DLLLOCAL void do_exception(ExceptionSink *xsink, const char *err, const char *fmt, ...);
     // returns 0=OK, -1=error (exception raised)
-    DLLLOCAL int direct_execute(const char *sql_text, ExceptionSink *xsink);
+    DLLLOCAL int direct_execute(const char *sql_text, ExceptionSink *xsink, bool allow_cancel = true);
 
     // returns 0=OK, -1=error (exception raised)
     DLLLOCAL int commit(ExceptionSink *xsink);
