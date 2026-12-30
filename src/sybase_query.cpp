@@ -277,12 +277,29 @@ private:
 
     bool statement(bool chained) {
         if (take("SELECT")) {
-            do {
-                if (!(take("*") || value() || column())) {
-                    return false;
+            // A general SELECT (joins, aggregates, ORDER BY, LIKE, multi-predicate WHERE, etc.) cannot
+            // commit unless it contains INTO, a committing/DML/DDL/control keyword, FOR (e.g. FOR UPDATE,
+            // treated conservatively as may-commit), or another statement after ';'.
+            bool saw_semi = false;
+            while (!word.empty()) {
+                if (word == ";") {
+                    saw_semi = true;
+                } else {
+                    if (saw_semi) {
+                        return false;
+                    }
+                    if (word == "INTO" || word == "COMMIT" || word == "ROLLBACK" || word == "BEGIN"
+                            || word == "EXEC" || word == "EXECUTE" || word == "CALL" || word == "SET"
+                            || word == "CREATE" || word == "ALTER" || word == "DROP" || word == "TRUNCATE"
+                            || word == "INSERT" || word == "UPDATE" || word == "DELETE" || word == "MERGE"
+                            || word == "GRANT" || word == "REVOKE" || word == "DECLARE" || word == "IF"
+                            || word == "WHILE" || word == "FOR") {
+                        return false;
+                    }
                 }
-            } while (take(","));
-            return !take("FROM") || (column() && where());
+                word = next_batch_token(s);
+            }
+            return true;
         }
         if (take("SET")) {
             return (take("NOCOUNT") || take("XACT_ABORT") || take("ANSI_NULLS")

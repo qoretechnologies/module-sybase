@@ -271,12 +271,13 @@ try {
                     "MERGE T USING S ON T.I=S.I WHEN MATCHED THEN UPDATE SET I=1;",
                     "INSERT INTO T VALUES ('SET IMPLICIT_TRANSACTIONS OFF')",
                     "DELETE FROM T", "SELECT 1; -- PRINT 2", "SELECT * FROM T WHERE I = 1",
+                    "SELECT COUNT(*) FROM T A JOIN T B ON A.I = B.I WHERE A.I > 0 ORDER BY 1",
                     "UPDATE T SET I=1 WHERE K=2", "SET NOCOUNT ON", "SAVE TRANSACTION S", "ROLLBACK TRANSACTION"):
             with self.subTest(sql=sql):
                 self.check("before", 0, sql, "batch", False)
         for sql in ("SELECT 1 INTO T", "SELECT 1; SELECT 2", "BEGIN TRANSACTION", "DROP TABLE T",
                     "SET IMPLICIT_TRANSACTIONS OFF", "SET CHAINED OFF", "SET ANSI_DEFAULTS ON",
-                    "SET ANSI_DEFAULTS OFF", "EXEC P", "SELECT 1 PRINT 2", "SELECT 1 UNKNOWN_TAIL",
+                    "SET ANSI_DEFAULTS OFF", "EXEC P", "SELECT 1 COMMIT", "SELECT 1 EXEC P",
                     "UPDATE T SET I=1 PRINT 2", "SET NOCOUNT ON PRINT 2", "DELETE FROM T PRINT 2",
                     "INSERT INTO T VALUES (1) PRINT 2", "SAVE TRAN S PRINT 2", "ROLLBACK PRINT 2",
                     "MERGE T USING S ON T.I=S.I WHEN MATCHED THEN DELETE; PRINT 2"):
