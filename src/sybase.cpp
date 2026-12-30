@@ -396,9 +396,10 @@ static void sybase_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink)
 
     methods.add(QDBI_METHOD_OPT_SET, sybase_opt_set);
     methods.add(QDBI_METHOD_OPT_GET, sybase_opt_get);
-    // options other than no-process-defaults choose neither connection target nor credentials; with a Qore library
-    // that has destination options, no-process-defaults is registered with QDBI_OPT_DESTINATION and the remaining
-    // options are registered without QDBI_OPT_DESTINATION or QDBI_OPT_SENSITIVE, as the driver declares
+    // options other than no-process-defaults, sslmode, and sslrootcert choose neither connection target nor
+    // credentials; with a Qore library that has destination options, no-process-defaults, sslmode, and sslrootcert
+    // are registered with QDBI_OPT_DESTINATION and the remaining options are registered without QDBI_OPT_DESTINATION
+    // or QDBI_OPT_SENSITIVE, as the driver declares
     // DBI_CAP_DESTINATION_OPTIONS (qore#8346)
     auto register_plain_option = [&methods](const char* name, const char* desc, const QoreTypeInfo* type = nullptr,
             int flags = 0) {
@@ -447,6 +448,13 @@ static void sybase_module_init(QoreModuleInitContext& ctx, ExceptionSink& xsink)
         "resolution including microseconds, however this will cause any operations with date/time values with "
         "microseconds bound for DATETIME columns to fail, if this is not set, then date/time values are bound with "
         "an approach that works for all columns but gives a maximum of 1/300 second resolution");
+    register_plain_option(SYBASE_OPT_SSLMODE, "TLS mode for the connection: 'disable', 'prefer', 'require', "
+        "'verify-ca', or 'verify-full'; when unset or 'prefer', the client default is used; all other modes raise "
+        "TDS-OPTION-ERROR before connecting because this driver does not enforce transport TLS per connection; takes "
+        "effect on the next connection", stringTypeInfo, dest_opt_flags);
+    register_plain_option(SYBASE_OPT_SSLROOTCERT, "path to a PEM CA certificate file; raises TDS-OPTION-ERROR "
+        "before connecting because this driver does not enforce transport TLS per connection; takes effect on the "
+        "next connection", stringTypeInfo, dest_opt_flags);
 #ifndef SYBASE
     register_plain_option(SYBASE_OPT_TDS_VERSION, "sets the TDS protocol version used for the connection; this "
         "allows ad-hoc connections to be made without requiring a freetds.conf entry for the server; the value "

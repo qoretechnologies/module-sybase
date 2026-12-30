@@ -945,6 +945,43 @@ int connection::init(const char* username,
     }
 #endif
 
+    // issue #9898: enforce sslmode / sslrootcert before connecting (fail closed when the client library cannot
+    // enforce the requested option)
+    {
+        const QoreHashNode* opts = ds->getConnectOptions();
+        if (opts) {
+            if (!ssl_mode_set) {
+                QoreValue v = opts->getKeyValue(SYBASE_OPT_SSLMODE);
+                if (!v.isNothing()) {
+                    if (parseSslMode(v, ssl_mode, xsink)) {
+                        return -1;
+                    }
+                    ssl_mode_set = (ssl_mode != SslMode::Unset);
+                }
+            }
+            if (!ssl_root_cert_set) {
+                QoreValue v = opts->getKeyValue(SYBASE_OPT_SSLROOTCERT);
+                if (!v.isNothing()) {
+                    if (parseSslRootCert(v, ssl_root_cert, xsink)) {
+                        return -1;
+                    }
+                    ssl_root_cert_set = !ssl_root_cert.empty();
+                }
+            }
+        }
+
+#ifdef SYBASE
+        constexpr bool is_sybase_driver = true;
+#else
+        constexpr bool is_sybase_driver = false;
+#endif
+        std::string tls_err;
+        if (sybase_check_tls_options(is_sybase_driver, ssl_mode, ssl_root_cert, tls_err)) {
+            xsink->raiseException("TDS-OPTION-ERROR", "%s", tls_err.c_str());
+            return -1;
+        }
+    }
+
     // Check for interrupt before connection
     if (qore_check_cancel(xsink)) {
         return -1;
@@ -1426,6 +1463,65 @@ const char* connection::tdsVersionString(CS_INT ver) {
 }
 #endif
 
+int connection::parseSslMode(QoreValue val, SslMode& mode, ExceptionSink* xsink) {
+    if (val.isNothing()) {
+        mode = SslMode::Unset;
+        return 0;
+    }
+    if (val.getType() == NT_STRING) {
+        QoreStringValueHelper str(val);
+        QoreString v(*str);
+        v.trim();
+        if (v.empty()) {
+            mode = SslMode::Unset;
+            return 0;
+        }
+        if (!strcasecmp(v.c_str(), "disable")) {
+            mode = SslMode::Disable;
+            return 0;
+        }
+        if (!strcasecmp(v.c_str(), "prefer")) {
+            mode = SslMode::Prefer;
+            return 0;
+        }
+        if (!strcasecmp(v.c_str(), "require")) {
+            mode = SslMode::Require;
+            return 0;
+        }
+        if (!strcasecmp(v.c_str(), "verify-ca")) {
+            mode = SslMode::VerifyCa;
+            return 0;
+        }
+        if (!strcasecmp(v.c_str(), "verify-full")) {
+            mode = SslMode::VerifyFull;
+            return 0;
+        }
+    }
+    xsink->raiseException("TDS-OPTION-ERROR", "invalid value for the '%s' option; expecting one of: "
+        "\"disable\", \"prefer\", \"require\", \"verify-ca\", \"verify-full\"", SYBASE_OPT_SSLMODE);
+    return -1;
+}
+
+int connection::parseSslRootCert(QoreValue val, std::string& path, ExceptionSink* xsink) {
+    if (val.isNothing()) {
+        path.clear();
+        return 0;
+    }
+    if (val.getType() == NT_STRING) {
+        QoreStringValueHelper str(val);
+        if (memchr(str->c_str(), '\0', str->size())) {
+            xsink->raiseException("TDS-OPTION-ERROR", "the '%s' option must not contain embedded NUL bytes",
+                SYBASE_OPT_SSLROOTCERT);
+            return -1;
+        }
+        path.assign(str->c_str(), str->size());
+        return 0;
+    }
+    xsink->raiseException("TDS-OPTION-ERROR", "the value of the '%s' option must be a string path to a PEM CA "
+        "certificate file", SYBASE_OPT_SSLROOTCERT);
+    return -1;
+}
+
 DLLLOCAL int connection::setOption(const char* opt, QoreValue val, ExceptionSink* xsink) {
     if (!strcasecmp(opt, SYBASE_OPT_LOGIN_TIMEOUT)) {
         CS_INT timeout;
@@ -1482,6 +1578,26 @@ DLLLOCAL int connection::setOption(const char* opt, QoreValue val, ExceptionSink
         return 0;
     }
 
+    if (!strcasecmp(opt, SYBASE_OPT_SSLMODE)) {
+        SslMode mode;
+        if (parseSslMode(val, mode, xsink)) {
+            return -1;
+        }
+        ssl_mode = mode;
+        ssl_mode_set = (mode != SslMode::Unset);
+        return 0;
+    }
+
+    if (!strcasecmp(opt, SYBASE_OPT_SSLROOTCERT)) {
+        std::string path;
+        if (parseSslRootCert(val, path, xsink)) {
+            return -1;
+        }
+        ssl_root_cert = std::move(path);
+        ssl_root_cert_set = !ssl_root_cert.empty();
+        return 0;
+    }
+
 #ifndef SYBASE
     if (!strcasecmp(opt, SYBASE_OPT_TDS_VERSION)) {
         CS_INT ver;
@@ -1528,6 +1644,15 @@ DLLLOCAL QoreValue connection::getOption(const char* opt) {
 
     if (!strcasecmp(opt, SYBASE_OPT_OPTIMIZED_DATE_BINDS)) {
         return optimized_date_binds;
+    }
+
+    if (!strcasecmp(opt, SYBASE_OPT_SSLMODE)) {
+        const char* str = sslModeString(ssl_mode);
+        return str ? new QoreStringNode(str) : QoreValue();
+    }
+
+    if (!strcasecmp(opt, SYBASE_OPT_SSLROOTCERT)) {
+        return ssl_root_cert.empty() ? QoreValue() : new QoreStringNode(ssl_root_cert);
     }
 
 #ifndef SYBASE

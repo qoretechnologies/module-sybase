@@ -91,10 +91,10 @@ Sybase Client-Library/15.0/P-EBF13571 ESD #4/DRV.15.0.1/Linux x86_64/Linux 2.4.2
 
     The connection is checked against the policy of the code that chose it.  In a %Qore version with DBI destination
     options (\c QORE_HAVE_DBI_DESTINATION_OPTIONS), the drivers declare \c DBI_CAP_DESTINATION_OPTIONS and mark
-    \c "no-process-defaults" as a destination option while their other options do not choose the connection target:
-    code that only sets a non-destination option of a datasource that other code configured has not chosen the
-    connection, so the drivers are not refused for its sandbox.  With an older %Qore version, the setter of any
-    option counts as code that chose the connection.
+    \c "no-process-defaults", \c "sslmode", and \c "sslrootcert" as destination options while their other options do
+    not choose the connection target: code that only sets a non-destination option of a datasource that other code
+    configured has not chosen the connection, so the drivers are not refused for its sandbox.  With an older %Qore
+    version, the setter of any option counts as code that chose the connection.
 
     When a connection is configured by sandboxed code (or code acting for it), or when the \c "no-process-defaults"
     option is enabled, the datasource must give explicit \c user, \c db, \c host, and \c port values: server, port,

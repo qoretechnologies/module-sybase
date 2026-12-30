@@ -1,0 +1,117 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+
+%modern
+%no-child-restrictions
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%requires QUnit
+%requires freetds
+
+%exec-class FreetdsTlsOptionsTest
+
+#! Tests for the sslmode and sslrootcert datasource options on freetds (issue #9898)
+class FreetdsTlsOptionsTest inherits QUnit::Test {
+    public {
+        const Driver = "freetds";
+    }
+
+    constructor() : Test("FreetdsTlsOptionsTest", "1.0", \ARGV) {
+        addTestCase("option registration and invalid values", \optionValidationTest());
+        addTestCase("unenforceable sslmode and sslrootcert fail before connecting", \unenforceableModesTest());
+        addTestCase("default and sslmode=prefer preserve existing connect behavior", \defaultAndPreferTest());
+        set_return_value(main());
+    }
+
+    optionValidationTest() {
+        hash<auto> opts = dbi_get_driver_options(Driver);
+        assertTrue(opts.hasKey("sslmode"), "sslmode option is registered");
+        assertTrue(opts.hasKey("sslrootcert"), "sslrootcert option is registered");
+        assertEq("string", opts.sslmode.type);
+        assertEq("string", opts.sslrootcert.type);
+
+        Datasource bad({
+            "type": Driver, "user": "u", "pass": "p", "db": "d", "host": "127.0.0.1", "port": 1,
+            "options": {"sslmode": "bogus"},
+        });
+        assertThrows("TDS-OPTION-ERROR", "sslmode", \bad.open());
+    }
+
+    unenforceableModesTest() {
+        # Start a local loopback listener to prove that unenforceable TLS modes fail BEFORE connecting (0 accepts)
+        Socket srv();
+        srv.bind("127.0.0.1:0", True);
+        srv.listen();
+        on_exit srv.close();
+        int port = srv.getSocketInfo().port;
+
+        Counter accepted();
+        Counter done(1);
+        background sub () {
+            on_exit done.dec();
+            try {
+                Socket peer = srv.accept(10s);
+                accepted.inc();
+                peer.close();
+            } catch () {
+            }
+        }();
+
+        foreach string mode in (("disable", "require", "verify-ca", "verify-full")) {
+            Datasource ds({
+                "type": Driver, "user": "u", "pass": "p", "db": "d", "host": "127.0.0.1", "port": port,
+                "options": {"sslmode": mode, "login-timeout": 5, "tds-version": "7.4"},
+            });
+            assertThrows("TDS-OPTION-ERROR", mode, \ds.open());
+        }
+
+        Datasource caDs({
+            "type": Driver, "user": "u", "pass": "p", "db": "d", "host": "127.0.0.1", "port": port,
+            "options": {"sslrootcert": "/etc/ssl/certs/ca-certificates.crt", "login-timeout": 5, "tds-version": "7.4"},
+        });
+        assertThrows("TDS-OPTION-ERROR", "sslrootcert", \caDs.open());
+
+        srv.close();
+        done.waitForZero(5s);
+        assertEq(0, accepted.getCount(), "no TCP connection attempted when TLS option cannot be enforced");
+    }
+
+    defaultAndPreferTest() {
+        # sslmode=prefer (and unset default) preserves normal connection behavior and reaches our loopback listener
+        Socket srv();
+        srv.bind("127.0.0.1:0", True);
+        srv.listen();
+        on_exit srv.close();
+        int port = srv.getSocketInfo().port;
+
+        Counter accepted();
+        Counter done(1);
+        background sub () {
+            on_exit done.dec();
+            for (int i = 0; i < 2; ++i) {
+                try {
+                    Socket peer = srv.accept(5s);
+                    accepted.inc();
+                    peer.close();
+                } catch () {
+                    break;
+                }
+            }
+        }();
+
+        Datasource dsDefault({
+            "type": Driver, "user": "u", "pass": "p", "db": "d", "host": "127.0.0.1", "port": port,
+            "options": {"login-timeout": 5, "tds-version": "7.4"},
+        });
+        assertThrows("TDS-CTLIB-CONNECT-ERROR", \dsDefault.open());
+
+        Datasource dsPrefer({
+            "type": Driver, "user": "u", "pass": "p", "db": "d", "host": "127.0.0.1", "port": port,
+            "options": {"sslmode": "prefer", "login-timeout": 5, "tds-version": "7.4"},
+        });
+        assertThrows("TDS-CTLIB-CONNECT-ERROR", \dsPrefer.open());
+
+        done.waitForZero(5s);
+        assertEq(2, accepted.getCount(), "default and sslmode=prefer both connected to listener");
+    }
+}

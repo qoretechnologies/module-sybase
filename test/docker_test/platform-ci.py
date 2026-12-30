@@ -154,7 +154,7 @@ def run(api, env):
     code = 0
     if platform == "test-ubuntu":
         code = subprocess.run([sys.executable, "-B", "-W", "error", "-m", "unittest",
-                               "test_ci_environment", "test_platform_ci"], cwd=TOOLS.parent).returncode
+                               "test_ci_environment", "test_platform_ci", "test_tls_options"], cwd=TOOLS.parent).returncode
     if code == 0:
         code = subprocess.run([str(TOOLS / (platform + ".sh"))]).returncode
     if code == 0 and fingerprint:

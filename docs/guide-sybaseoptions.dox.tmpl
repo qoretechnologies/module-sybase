@@ -45,6 +45,20 @@
       \c TDSHOST / \c TDSPORT / \c TDSQUERY / \c DSQUERY).  FreeTDS still reads its configuration (\c freetds.conf,
       \c TDSVER) for TLS/encryption settings, instance name, protocol version, and its log.  Registered with
       \c QDBI_OPT_DESTINATION where supported.
+    - \c "sslmode": controls TLS requirements for the connection: \c "disable", \c "prefer", \c "require",
+      \c "verify-ca", or \c "verify-full" (default unset, meaning the client library default is used).  This driver
+      does not enforce transport-layer TLS per connection, so any mode other than \c "prefer" raises
+      \c TDS-OPTION-ERROR before connecting.  For the \c freetds driver, configure TLS in \c freetds.conf (when
+      \c host and \c port are set on the datasource, only the \c [global] section of \c freetds.conf is certain to
+      apply).  For the \c sybase driver (SAP Open Client), configure TLS via the \c ssl keyword in the server's
+      \c interfaces / directory entry (and \c libtcl.cfg) using a datasource \b without \c host and \c port whose
+      \c db name is the server's entry (setting \c host and \c port uses \c CS_SERVERADDR, which bypasses the
+      \c interfaces file).  Registered with \c QDBI_OPT_DESTINATION where supported.
+    - \c "sslrootcert": path to a PEM CA certificate file; raises \c TDS-OPTION-ERROR before connecting because
+      this driver does not enforce transport-layer TLS per connection (configure \c cafile and TLS in \c freetds.conf
+      — in \c [global] when \c host and \c port are set — for \c freetds, or via the \c ssl keyword in the server's
+      \c interfaces / directory entry and \c libtcl.cfg using a datasource without \c host and \c port for \c sybase).
+      Registered with \c QDBI_OPT_DESTINATION where supported.
     - \c "optimized-date-binds": when set, date/time values are bound with full resolution including microseconds,
       however this will cause any operations with date/time values with microseconds bound for \c DATETIME columns to
       fail; if this is not set, then date/time values are bound with an approach that works for all columns but gives
