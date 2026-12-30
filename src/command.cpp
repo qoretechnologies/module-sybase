@@ -510,6 +510,7 @@ void command::send(ExceptionSink *xsink) {
 
    CS_RETCODE err = CS_FAIL;
    bool cancelled = false;
+   bool helper_cancelled = false;
    if (isOnlyCommit()) {
       // Do not register QoreSybaseCancelHelper around a SQL COMMIT statement: once sent,
       // cancelling it with ct_cancel() leaves the transaction outcome unknown.
@@ -520,6 +521,7 @@ void command::send(ExceptionSink *xsink) {
       cancelled = cancel_helper.checkCancel(xsink, "sending TDS command");
       if (!cancelled) {
          err = ct_send(m_cmd);
+         helper_cancelled = cancel_helper.wasCancelled();
       }
    }
    if (cancelled) {
@@ -527,6 +529,14 @@ void command::send(ExceptionSink *xsink) {
    }
 
    if (err != CS_SUCCEED) {
+      if (helper_cancelled && (!query.get() || query->mayCommit(m_conn.chainedModeKnown()))) {
+         try {
+            m_conn.do_exception(xsink, "TDS-EXEC-ERROR", "ct_send() failed");
+         } catch (const ss::Error& e) {
+            connection::raiseUnknownCommit(xsink, e.getErr(), e.getDesc());
+            return;
+         }
+      }
       m_conn.do_exception(xsink, "TDS-EXEC-ERROR", "ct_send() failed");
    }
    sent = true;
@@ -554,6 +564,16 @@ bool command::isOnlyCommit() {
 
 bool command::mayCommitAfterSend() {
     return sent && (!query.get() || query->mayCommit(m_conn.chainedModeKnown()));
+}
+
+bool command::checkCancelAfterSend(ExceptionSink* xsink, const char* op) {
+    if (!qore_check_cancel(xsink, op)) {
+        return false;
+    }
+    if (mayCommitAfterSend()) {
+        connection::markCommitOutcomeUnknown(xsink);
+    }
+    return true;
 }
 
 bool command::fetch_row_into_buffers(ExceptionSink* xsink) {
@@ -901,7 +921,7 @@ int command::skip_result(ExceptionSink* xsink) {
     }
     int row_count = 0;
     while (fetch_row_into_buffers(xsink)) {
-        if (!(++row_count % 100) && qore_check_cancel(xsink)) {
+        if (!(++row_count % 100) && checkCancelAfterSend(xsink)) {
             return -1;
         }
     }
@@ -1432,7 +1452,7 @@ QoreHashNode* command::read_cols(const Placeholders* ph, int cnt, bool cols, Exc
     int row_count = 0;
     while (fetch_row_into_buffers(xsink)) {
         // Check for interrupt periodically during fetch (every 100 rows)
-        if ((row_count % 100) == 0 && qore_check_cancel(xsink)) {
+        if ((row_count % 100) == 0 && checkCancelAfterSend(xsink)) {
             return nullptr;
         }
         ++row_count;
@@ -1469,7 +1489,7 @@ QoreValue command::read_rows(const Placeholders *ph, ExceptionSink* xsink, bool 
     int row_count = 0;
     while (fetch_row_into_buffers(xsink)) {
         // Check for interrupt periodically during fetch (every 100 rows)
-        if ((row_count % 100) == 0 && qore_check_cancel(xsink)) {
+        if ((row_count % 100) == 0 && checkCancelAfterSend(xsink)) {
             return QoreValue();
         }
         ++row_count;
@@ -1908,7 +1928,7 @@ QoreValue command::read_streamed_value(unsigned col_idx, const CS_DATAFMT_EX& da
 
     size_t total_bytes = 0;
     while (true) {
-        if (qore_check_cancel(xsink, "streaming Sybase/FreeTDS LOB column")) {
+        if (checkCancelAfterSend(xsink, "streaming Sybase/FreeTDS LOB column")) {
             return QoreValue();
         }
         CS_INT req_len = LOB_STREAM_CHUNK_SIZE;
@@ -2169,12 +2189,12 @@ QoreColumnarResult* command::read_columnar(const Placeholders* ph, int cnt, Exce
 
     int row_count = 0;
     while (fetch_row_into_buffers(xsink)) {
-        if ((row_count % 100) == 0 && qore_check_cancel(xsink)) {
+        if ((row_count % 100) == 0 && checkCancelAfterSend(xsink)) {
             return nullptr;
         }
 
         for (size_t i = 0; i < descriptions.size(); ++i) {
-            if (i && !(i % 100) && qore_check_cancel(xsink, "fetching Sybase columnar row")) {
+            if (i && !(i % 100) && checkCancelAfterSend(xsink, "fetching Sybase columnar row")) {
                 return nullptr;
             }
 

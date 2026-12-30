@@ -226,6 +226,7 @@ private:
     DLLLOCAL bool lostPossibleCommit();
     DLLLOCAL bool isOnlyCommit();
     DLLLOCAL bool mayCommitAfterSend();
+    DLLLOCAL bool checkCancelAfterSend(ExceptionSink* xsink, const char* op = "operation");
 
     ss::SafePtr<sybase_query> query;
 
