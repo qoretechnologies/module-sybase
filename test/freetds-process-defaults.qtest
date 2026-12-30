@@ -159,13 +159,16 @@ nothing sub open_ds(hash<auto> cfg) {
                 "[env-alias]\n\thost = 127.0.0.1\n\tport = %d\n\ttds version = 7.4\n", envPort, envPort));
         }
 
-        string modDir = realpath(get_script_dir() + "/../build");
+        string buildDir = get_script_dir() + "/../build";
+        string prependLine = is_dir(buildDir)
+            ? sprintf("%%prepend-module-path %y\n", realpath(buildDir))
+            : "";
 
         string childPath = tmpdir + "/child.qr";
         {
             File f();
             f.open2(childPath, O_CREAT | O_WRONLY | O_TRUNC, 0600);
-            f.write(sprintf("%%modern\n%%no-child-restrictions\n%%prepend-module-path %y\n%%requires freetds\n"
+            f.write(sprintf("%%modern\n%%no-child-restrictions\n%s%%requires freetds\n"
                 "sub try_open(hash<auto> cfg) {\n"
                 "    try {\n"
                 "        Datasource ds(cfg);\n"
@@ -191,7 +194,7 @@ nothing sub open_ds(hash<auto> cfg) {
                 "p.setSandboxManager(sm);\n"
                 "string err = p.callFunction(\"go\", %d);\n"
                 "if (err != \"TDS-CTLIB-CONNECT-ERROR\") { throw \"CHILD-ERROR\", err; }\n"
-                "print(\"OK\\n\");\n", modDir, dsPort, dsPort));
+                "print(\"OK\\n\");\n", prependLine, dsPort, dsPort));
         }
 
         Counter dsAccepted();
@@ -213,7 +216,8 @@ nothing sub open_ds(hash<auto> cfg) {
         background sub () {
             on_exit envDone.dec();
             try {
-                Socket peer = envSrv.accept(2s);
+                # Waits until envSrv is closed after the child process exits
+                Socket peer = envSrv.accept(30s);
                 envAccepted.inc();
                 peer.close();
             } catch () {
@@ -226,6 +230,7 @@ nothing sub open_ds(hash<auto> cfg) {
             confPath, envPort, qoreBin, childPath);
         int rc;
         string out = backquote(cmd, \rc);
+        envSrv.close();
         dsDone.waitForZero(10s);
         envDone.waitForZero(5s);
         assertEq(0, rc, sprintf("child exited 0 (out=%y)", out));
