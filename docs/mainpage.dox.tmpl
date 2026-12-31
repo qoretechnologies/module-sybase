@@ -130,9 +130,10 @@ Sybase Client-Library/15.0/P-EBF13571 ESD #4/DRV.15.0.1/Linux x86_64/Linux 2.4.2
     used.
 
     Strings that are read are in the encoding of the connection; a character of the server that the encoding cannot
-    represent is replaced by \c "?" by the client library, without an error.  Column names (the keys of results and
-    the names of @ref Qore::SQL::SQLStatement::describe() "SQLStatement::describe()") are converted to the default
-    encoding of the process; a name that it cannot represent (only with a default encoding other than UTF-8) raises
+    represent is replaced by a replacement character of the system (\c "?" or \c "*") by the client library, without
+    an error.  Column names (the keys of results and the names of
+    @ref Qore::SQL::SQLStatement::describe() "SQLStatement::describe()") are converted to the default encoding of the
+    process; a name that it cannot represent (only with a default encoding other than UTF-8) raises
     \c ENCODING-CONVERSION-ERROR when the result is read, after the statement has run.  The messages of the server and
     of the client library are converted to the default encoding as well, and the user name, password and database
     name of the datasource are masked in them.

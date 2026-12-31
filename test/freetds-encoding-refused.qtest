@@ -58,7 +58,8 @@ class FreeTdsEncodingRefusedTest inherits QUnit::Test {
         addTestCase("a %s value is pasted in the encoding of the connection", \stringValueTest());
         addTestCase("iso_1: column names are read in the encoding of the connection", \columnNameTest());
         addTestCase("iso_1: text written by a UTF-8 connection is read right", \readDirectionTest());
-        addTestCase("iso_1: a character that the encoding lacks is read as '?'", \missingCharacterReadTest());
+        addTestCase("iso_1: a character that the encoding lacks is read as a replacement character",
+            \missingCharacterReadTest());
         addTestCase("iso_1: bulk load converts to the encoding of the connection", \bulkLoadTest());
         addTestCase("SQL text with a zero byte is refused", \zeroByteTest());
         addTestCase("an encoding that is not compatible with ASCII is refused", \asciiCompatibleTest());
@@ -270,10 +271,15 @@ class FreeTdsEncodingRefusedTest inherits QUnit::Test {
 
     missingCharacterReadTest() {
         Datasource ds = getDatasource("iso_1");
-        # the client library converts the value read; it puts '?' for a character that the encoding lacks
+        # the client library converts the value read; it puts the replacement character of the system's iconv for a
+        # character that the encoding lacks ('?' with glibc, '*' with musl)
         hash<auto> r = ds.selectRow("select N'x' + nchar(8364) + N'y' as v, len(N'x' + nchar(8364) + N'y') as l");
         assertEq(3, r.l, "three characters on the server");
-        assertEq("x?y", r.v);
+        assertEq(3, r.v.length(), "three characters read");
+        assertEq("x", r.v.substr(0, 1));
+        assertEq("y", r.v.substr(2, 1));
+        string repl = r.v.substr(1, 1);
+        assertTrue(repl == "?" || repl == "*", sprintf("a replacement character: %y", repl));
         checkUsable(ds);
     }
 
