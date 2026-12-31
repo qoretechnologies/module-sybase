@@ -150,9 +150,14 @@ public:
     {
         StatementHelper sh(stmt);
         ModuleWrap *mv = module_wrap(stmt);
+        // the text is converted to the encoding of the connection; if it cannot be, an exception is raised
         mv->query.reset(sh.encodeSQL(str, xsink));
+        if (!mv->query) {
+            assert(*xsink);
+            return -1;
+        }
         mv->set_params(args, xsink);
-        return 0;
+        return *xsink ? -1 : 0;
     }
 
     static int prepare(SQLStatement* stmt,

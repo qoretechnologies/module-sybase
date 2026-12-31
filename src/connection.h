@@ -301,7 +301,16 @@ public:
     DLLLOCAL CS_CONNECTION* getConnection() const { return m_connection; }
     DLLLOCAL CS_CONTEXT* getContext() { return m_context.get_context(); }
     DLLLOCAL const QoreEncoding *getEncoding() const { return enc; }
+    //! Returns a text of the client library or the server, which is in the encoding of the connection, converted to
+    //! the default encoding of the process, with the names and password of the datasource masked
+    /** Before the encoding of the connection is set, the text is taken as in the default encoding.  A text that cannot
+        be converted is replaced by a fixed text, so that no name can be shown in another encoding
+    */
     DLLLOCAL std::string maskMessage(const char* text) const;
+
+    //! Returns a text that %Qore holds, converted to the default encoding of the process, with the names and password
+    //! of the datasource masked; a text that cannot be converted is replaced by a fixed text
+    DLLLOCAL std::string maskText(const QoreString& text) const;
 
     DLLLOCAL Datasource* getDatasource() const { return ds; }
 

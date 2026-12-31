@@ -9,6 +9,16 @@
       connecting for all modes other than \c "prefer" (and for \c "sslrootcert") on both \c freetds and \c sybase
       because this driver does not enforce transport-layer TLS per connection (see @ref sybaseoptionsguide;
       <a href="https://github.com/qoretechnologies/qore/issues/9898">issue 9898</a>)
+    - a prepared statement whose text cannot be converted to the encoding of the connection raises an exception when
+      it is executed
+    - text in a statement is converted to the encoding of the connection: the SQL text, the values of \c %s
+      placeholders, the user name, password and database name; a character that it cannot represent raises an
+      exception before anything is sent, and column names and messages are converted to the default encoding (see
+      @ref sybaseencoding).  Text that was written through a datasource for SQL Server with an encoding other than
+      UTF-8 can be stored differently on the server and should be compared once
+    - SQL text with a zero byte raises an exception before anything is sent; an encoding that is not compatible with
+      ASCII (UTF-16), in which a character can hold an ASCII byte with a meaning in SQL text (GBK, GB18030, Big5,
+      JOHAB), or that iconv cannot convert, is refused when the datasource is opened (see @ref sybaseencoding)
 
     @section sybase_1_7 sybase Driver Version 1.7
     - a sandbox or thread interrupt arriving during a commit no longer cancels the in-flight commit with

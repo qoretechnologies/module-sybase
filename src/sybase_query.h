@@ -26,6 +26,7 @@
 #ifndef _SYBASE_QUERY_H
 #define _SYBASE_QUERY_H
 
+#include <cstring>
 #include <string>
 #include <vector>
 #include <utility>
@@ -59,6 +60,11 @@ public:
     DLLLOCAL bool mayCommit(bool chained) const;
     DLLLOCAL bool isOnlyCommit() const;
     DLLLOCAL bool mayChangeChaining() const;
+
+    //! Returns true if the text holds a zero byte
+    DLLLOCAL bool hasNul() const {
+        return memchr(m_cmd.getBuffer(), 0, m_cmd.size()) != nullptr;
+    }
 
     DLLLOCAL const char * buff() const {
         return m_cmd.getBuffer();
