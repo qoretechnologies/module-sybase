@@ -291,10 +291,13 @@ private:
 
     DLLLOCAL QoreValue getNumber(const char* str, size_t len);
 
-    DLLLOCAL void setupColumns(QoreHashNode& h, const Placeholders *ph);
+    DLLLOCAL int setupColumns(QoreHashNode& h, const Placeholders *ph, ExceptionSink* xsink);
 
-    //! returns the name of the given column, as the rows are returned
-    DLLLOCAL std::string get_column_name(size_t i, const Placeholders* ph) const;
+    //! Sets the key of a column: its name in the result, which is in the encoding of the connection, converted to
+    //! the encoding of hash keys and lowercased (ASCII letters), or the name of its placeholder
+    /** @return 0 for OK, -1 if an exception was raised (the name cannot be converted)
+    */
+    DLLLOCAL int get_column_name(size_t i, const Placeholders* ph, std::string& col_name, ExceptionSink* xsink) const;
 
     //! assigns the value to the column name in the hash, with a suffix if the name is already used
     DLLLOCAL static void assign_column(QoreHashNode& h, const std::string& col_name, QoreValue value,

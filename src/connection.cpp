@@ -364,6 +364,11 @@ command* connection::setupCommand(const QoreString* cmd_text, const QoreListNode
             assert(!args);
             query->init(cmd_text);
         }
+        // SQL text with a zero byte is refused
+        if (query->hasNul()) {
+            xsink->raiseException("TDS-EXEC-EXCEPTION", "the SQL text contains a zero byte and cannot be sent");
+            return nullptr;
+        }
 
         std::unique_ptr<command> cmd(new command(*this, xsink));
         // the command could not be allocated, or the query could not be bound: the exception is raised, and no
@@ -768,7 +773,30 @@ int connection::rollback(ExceptionSink *xsink) {
 #define CHAR_ENC_SIZE 256
 
 std::string connection::maskMessage(const char* text) const {
-    return tds_mask_diagnostic(text, ds->getUsername(), ds->getPassword(), ds->getDBName());
+    return maskText(QoreString(text ? text : "", enc ? enc : QCS_DEFAULT));
+}
+
+std::string connection::maskText(const QoreString& text) const {
+    // the names and password of the datasource are held in the default encoding: the text is compared with them there
+    ExceptionSink conv_xsink;
+    TempEncodingHelper t(text, QCS_DEFAULT, &conv_xsink);
+    if (!t) {
+        conv_xsink.clear();
+        return "<text that cannot be converted to the default encoding>";
+    }
+    return tds_mask_diagnostic(t->c_str(), ds->getUsername(), ds->getPassword(), ds->getDBName());
+}
+
+// Converts a login value or name, which Qore holds in its default encoding, to the encoding of the connection, which is
+// the client charset of FreeTDS; a character without a place there raises an exception before anything is sent
+static int to_connection_encoding(const char* str, const QoreEncoding* enc, std::string& out, ExceptionSink* xsink) {
+    QoreString s(str);
+    TempEncodingHelper t(s, enc, xsink);
+    if (!t) {
+        return -1;
+    }
+    out.assign(t->c_str(), t->size());
+    return 0;
 }
 
 // Post-constructor initialization
@@ -839,13 +867,18 @@ int connection::init(const char* username,
         return -1;
     }
 
-    ret = ct_con_props(m_connection, CS_SET, CS_USERNAME, (CS_VOID*)username, CS_NULLTERM, 0);
+    std::string login_user, login_pass;
+    if (to_connection_encoding(username, enc, login_user, xsink)
+            || (password && to_connection_encoding(password, enc, login_pass, xsink))) {
+        return -1;
+    }
+    ret = ct_con_props(m_connection, CS_SET, CS_USERNAME, (CS_VOID*)login_user.c_str(), CS_NULLTERM, 0);
     if (ret != CS_SUCCEED) {
         xsink->raiseException("TDS-CTLIB-SET-USERNAME", "ct_con_props(CS_USERNAME) failed with error %d", ret);
         return -1;
     }
     if (password && password[0]) {
-        ret = ct_con_props(m_connection, CS_SET, CS_PASSWORD, (CS_VOID*)password, CS_NULLTERM, 0);
+        ret = ct_con_props(m_connection, CS_SET, CS_PASSWORD, (CS_VOID*)login_pass.c_str(), CS_NULLTERM, 0);
         if (ret != CS_SUCCEED) {
             xsink->raiseException("TDS-CTLIB-SET-PASSWORD", "ct_con_props(CS_PASSWORD) failed with error %d", ret);
             return -1;
@@ -1028,19 +1061,26 @@ int connection::init(const char* username,
 
     // When using direct connection, switch to the specified database
     if (direct_connect && dbname && dbname[0]) {
+        // the name is quoted in the default encoding, in which Qore holds it, and the whole text is then converted to
+        // the encoding of the connection: in an encoding whose characters can have a byte of ']', quoting the
+        // converted name byte by byte would change it
+        const char* db_name = dbname;
         // Validate database name to prevent SQL injection
         // Only allow alphanumeric, underscore, and bracket-delimited names
         QoreString safe_dbname;
         bool needs_quoting = false;
-        for (const char* p = dbname; *p; ++p) {
+        for (const char* p = db_name; *p; ++p) {
             char c = *p;
-            if (!isalnum(c) && c != '_') {
+            // an ASCII letter, digit or '_' (a byte of a character outside ASCII leads to the brackets, whatever the
+            // locale)
+            unsigned char uc = static_cast<unsigned char>(c);
+            if (!(uc < 0x80 && isalnum(uc)) && c != '_') {
                 // Check for already-bracketed name
-                if (p == dbname && c == '[') {
+                if (p == db_name && c == '[') {
                     // Accept bracketed identifiers as-is after validation
                     const char* end = strchr(p + 1, ']');
                     if (end && *(end + 1) == '\0') {
-                        safe_dbname.concat(dbname);
+                        safe_dbname.concat(db_name);
                         break;
                     }
                 }
@@ -1051,7 +1091,7 @@ int connection::init(const char* username,
             if (needs_quoting) {
                 // Quote the identifier with brackets, escaping any existing brackets
                 safe_dbname.concat('[');
-                for (const char* p = dbname; *p; ++p) {
+                for (const char* p = db_name; *p; ++p) {
                     if (*p == ']') {
                         safe_dbname.concat("]]");
                     } else {
@@ -1060,16 +1100,21 @@ int connection::init(const char* username,
                 }
                 safe_dbname.concat(']');
             } else {
-                safe_dbname.concat(dbname);
+                safe_dbname.concat(db_name);
             }
         }
 
         QoreString use_db("use ");
         use_db.concat(safe_dbname.c_str());
+        // a character without a place in the encoding of the connection raises an exception before anything is sent
+        TempEncodingHelper use_sql(use_db, enc, xsink);
+        if (!use_sql) {
+            return -1;
+        }
         printd(5, "connection::init() switching database\n");
         // Clear any pending messages before USE to avoid false errors
         discard_messages();
-        if (direct_execute(use_db.c_str(), xsink)) {
+        if (direct_execute(use_sql->c_str(), xsink)) {
             return -1;
         }
     }
@@ -1131,25 +1176,16 @@ int connection::init(const char* username,
                 QoreString sql("select convert(varchar, serverproperty('collation')) as 'coll'");
                 ValueHolder holder(exec_row(&sql, nullptr, xsink), xsink);
                 if (holder->getType() == NT_HASH) {
-                    // issue #4710 / qore#4321: for MS SQL Server, use UTF-8 as the
-                    // connection encoding and let FreeTDS perform the character set
-                    // conversion.  With the TDS 7.x protocol used for MS SQL, FreeTDS
-                    // transparently converts between the UTF-8 client charset and the
-                    // server representation for *all* string column types:
-                    //  - NCHAR/NVARCHAR/NTEXT: UCS-2 on the wire (full Unicode), and
-                    //  - CHAR/VARCHAR/TEXT: the column's (server collation) code page.
-                    // Forcing the connection encoding to the server's single-byte
-                    // code page (e.g. WINDOWS-1252 for the default
-                    // SQL_Latin1_General_CP1_CI_AS collation) makes it impossible to
-                    // store/retrieve Unicode in N-type columns and is incorrect when
-                    // FreeTDS is doing the conversion; UTF-8 works for every column
-                    // type and every server collation (legacy LOB types like TEXT/
-                    // NTEXT also keep working, whereas a server-wide _UTF8 collation
-                    // would break them).
-                    enc = QCS_UTF8;
+                    // issue #4710 / qore#4321: for MS SQL Server, FreeTDS converts between the client charset
+                    // and the server representation for all string column types (UCS-2 on the wire for
+                    // NCHAR/NVARCHAR/NTEXT, the column's code page for CHAR/VARCHAR/TEXT), so the connection
+                    // encoding is not changed to the server's code page.  It stays the encoding of the datasource
+                    // (UTF-8 by default, which reaches every column type), as it is the client charset set before
+                    // ct_connect(): the text and values are converted to it by Qore, which raises an exception
+                    // for a character that it cannot represent before anything is sent
                     mssql = true;
-                    printd(5, "MS SQL Server detected; using UTF-8 connection "
-                        "encoding (FreeTDS handles server-side conversion)\n");
+                    printd(5, "MS SQL Server detected; connection encoding %s (FreeTDS handles server-side "
+                        "conversion)\n", enc->getCode());
                 }
             }
         }

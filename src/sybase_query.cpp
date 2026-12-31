@@ -394,7 +394,9 @@ int sybase_query::init(const QoreString *cmd_text,
    m_cmd = *cmd_text;
 
    const char* s = m_cmd.getBuffer();
-   QoreString tmp;
+   // the text of a %s or %d value is pasted into the SQL text, so it is made in the encoding of the text, which is
+   // the encoding of the connection: a character without a place there raises an exception before anything is sent
+   QoreString tmp(m_cmd.getEncoding());
    while (*s) {
        char ch = *s++;
 
@@ -431,7 +433,6 @@ int sybase_query::init(const QoreString *cmd_text,
                QoreValue pv = args ? args->retrieveEntry(param_list.size()) : QoreValue();
                if (mssql && pv.getType() == NT_STRING) {
                    tmp.clear();
-                   tmp.setEncoding(m_cmd.getEncoding());
                    int rc = append_tsql_nvarchar_literal(tmp, pv, m_cmd.getEncoding(), xsink);
                    if (rc < 0) {
                        return -1;
@@ -469,8 +470,12 @@ int sybase_query::init(const QoreString *cmd_text,
                tmp.clear();
                if (DBI_concat_string(&tmp, v, xsink))
                    return -1;
-               m_cmd.replace(offset, 2, tmp.c_str());
-               s = m_cmd.getBuffer() + offset + tmp.strlen();
+               // all of the value's bytes (text with a zero byte is refused in connection::setupCommand())
+               m_cmd.replace(offset, 2, &tmp, xsink);
+               if (*xsink) {
+                   return -1;
+               }
+               s = m_cmd.getBuffer() + offset + tmp.size();
 
                // mark it with a 'd' to ensure it gets skipped
                param_list.push_back('d');

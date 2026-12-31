@@ -120,6 +120,18 @@ static int sybase_open(Datasource *ds, ExceptionSink *xsink) {
     // set the encoding for the connection
     if (ds->getDBEncoding()) {
         const QoreEncoding *enc = name_to_QoreEncoding(ds->getDBEncoding());
+        // an encoding that is not compatible with ASCII (UTF-16), or in which a character can hold an ASCII byte (GBK,
+        // Big5), is refused
+        if (!enc->isAsciiCompat()) {
+            xsink->raiseException("TDS-UNKNOWN-CHARACTER-SET", "the encoding '%s' cannot be used for the connection: "
+                "it is not compatible with ASCII", enc->getCode());
+            return -1;
+        }
+        if (const char* reason = encoding_reads_as_ascii(enc)) {
+            xsink->raiseException("TDS-UNKNOWN-CHARACTER-SET", "the encoding '%s' cannot be used for the connection: "
+                "%s", enc->getCode(), reason);
+            return -1;
+        }
         ds->setQoreEncoding(enc);
     } else {
         const char *enc = QoreEncoding_to_SybaseName(QCS_DEFAULT);
@@ -152,7 +164,7 @@ static int sybase_open(Datasource *ds, ExceptionSink *xsink) {
             port = atoi(colon + 1);
             if (port <= 0 || port > 65535) {
                 xsink->raiseException("TDS-CONNECT-ERROR", "invalid port number in hostname '%s'",
-                    sc->maskMessage(ds->getHostName()).c_str());
+                    sc->maskText(QoreString(ds->getHostName())).c_str());
                 return -1;
             }
         }
@@ -166,7 +178,7 @@ static int sybase_open(Datasource *ds, ExceptionSink *xsink) {
 
     if (!port && hostname) {
         xsink->raiseException("TDS-CONNECT-ERROR", "hostname is set to '%s', but no port is set; both hostname and "
-            "port must be set to override the interfaces file", sc->maskMessage(hostname).c_str());
+            "port must be set to override the interfaces file", sc->maskText(QoreString(hostname)).c_str());
         return -1;
     }
 

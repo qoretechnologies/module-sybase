@@ -1233,15 +1233,25 @@ int command::retr_colinfo(ExceptionSink* xsink) {
     return 0;
 }
 
-std::string command::get_column_name(size_t i, const Placeholders* ph) const {
+int command::get_column_name(size_t i, const Placeholders* ph, std::string& col_name, ExceptionSink* xsink) const {
     const row_result_t& descriptions = colinfo.datafmt;
     assert(i < descriptions.size());
     if (ss::is_empty(descriptions[i].name)) {
-        return get_placeholder_at(ph, i);
+        col_name = get_placeholder_at(ph, i);
+        return 0;
     }
-    std::string col_name = descriptions[i].name;
-    std::transform(col_name.begin(), col_name.end(), col_name.begin(), ::tolower);
-    return col_name;
+    // the client library returns the name in its client charset, which is the encoding of the connection
+    QoreString name(descriptions[i].name, m_conn.getEncoding());
+    TempEncodingHelper key(name, QCS_DEFAULT, xsink);
+    if (!key) {
+        return -1;
+    }
+    col_name.assign(key->c_str(), key->size());
+    // only ASCII letters: a byte of a multi-byte character is not a letter of the locale
+    std::transform(col_name.begin(), col_name.end(), col_name.begin(), [](unsigned char c) -> char {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : static_cast<char>(c);
+    });
+    return 0;
 }
 
 void command::assign_column(QoreHashNode& h, const std::string& col_name, QoreValue value, ExceptionSink* xsink) {
@@ -1262,10 +1272,15 @@ void command::assign_column(QoreHashNode& h, const std::string& col_name, QoreVa
     hah.assign(value, xsink);
 }
 
-void command::setupColumns(QoreHashNode& h, const Placeholders *ph) {
+int command::setupColumns(QoreHashNode& h, const Placeholders *ph, ExceptionSink* xsink) {
     for (size_t i = 0, n = colinfo.datafmt.size(); i != n; ++i) {
-        assign_column(h, get_column_name(i, ph), new QoreListNode, nullptr);
+        std::string col_name;
+        if (get_column_name(i, ph, col_name, xsink)) {
+            return -1;
+        }
+        assign_column(h, col_name, new QoreListNode, nullptr);
     }
+    return 0;
 }
 
 static bool is_number(const CS_DATAFMT_EX& datafmt);
@@ -1338,7 +1353,10 @@ QoreHashNode* command::describe(const Placeholders* ph, ExceptionSink* xsink) {
             return nullptr;
         }
         const CS_DATAFMT_EX& datafmt = descriptions[i];
-        std::string col_name = get_column_name(i, ph);
+        std::string col_name;
+        if (get_column_name(i, ph, col_name, xsink)) {
+            return nullptr;
+        }
 
         // the type of the values returned, as get_value() converts them
         qore_type_t type;
@@ -1445,8 +1463,8 @@ QoreHashNode* command::read_cols(const Placeholders* ph, int cnt, bool cols, Exc
     // setup hash of lists if necessary
     ReferenceHolder<QoreHashNode> h(new QoreHashNode, xsink);
 
-    if (cols) {
-        setupColumns(**h, ph);
+    if (cols && setupColumns(**h, ph, xsink)) {
+        return nullptr;
     }
 
     int row_count = 0;
@@ -1457,8 +1475,8 @@ QoreHashNode* command::read_cols(const Placeholders* ph, int cnt, bool cols, Exc
         }
         ++row_count;
 
-        if (h->empty()) {
-            setupColumns(**h, ph);
+        if (h->empty() && setupColumns(**h, ph, xsink)) {
+            return nullptr;
         }
         if (append_buffers_to_list(descriptions, out_buffers, *h, xsink)) {
             return nullptr;
@@ -1715,11 +1733,8 @@ QoreHashNode *command::output_buffers_to_hash(const Placeholders *ph, ExceptionS
         if (*xsink) return 0;
 
         std::string column_name;
-        if (!ss::is_empty(column_info[i].name)) {
-            column_name = column_info[i].name;
-            std::transform(column_name.begin(), column_name.end(), column_name.begin(), ::tolower);
-        } else {
-            column_name = get_placeholder_at(ph, i);
+        if (get_column_name(i, ph, column_name, xsink)) {
+            return 0;
         }
 
         HashAssignmentHelper hah(**result, column_name);
@@ -2178,11 +2193,8 @@ QoreColumnarResult* command::read_columnar(const Placeholders* ph, int cnt, Exce
         }
 
         std::string col_name;
-        if (!ss::is_empty(descriptions[i].name)) {
-            col_name = descriptions[i].name;
-            std::transform(col_name.begin(), col_name.end(), col_name.begin(), ::tolower);
-        } else {
-            col_name = get_placeholder_at(ph, i);
+        if (get_column_name(i, ph, col_name, xsink)) {
+            return nullptr;
         }
         builders.emplace_back(new SybaseColumnarBuilder(descriptions[i], col_name.c_str(), m_conn.getNumeric(), xsink));
     }

@@ -1,0 +1,417 @@
+#!/usr/bin/env qore
+# -*- mode: qore; indent-tabs-mode: nil -*-
+# Copyright (C) 2026 Qore Technologies, s.r.o.
+# SPDX-License-Identifier: MIT
+
+%prepend-module-path "${SCRIPT_DIR}/../build"
+%requires QUnit
+%requires freetds
+
+%exec-class FreeTdsEncodingRefusedTest
+
+#! Tests that text that the connection encoding cannot represent is refused before anything is sent to SQL Server
+/** The connection encoding of a datasource with an \c encoding option is the client character set of FreeTDS; the
+    SQL text, the values of a statement and the text of a prepared statement are converted to it, and a character that
+    it cannot represent raises an exception, with nothing sent and the connection still usable.
+
+    The connection string is taken from the \c QORE_DB_CONNSTR_FREETDS environment variable; the tests are skipped
+    if no SQL Server connection can be made.  Each connection works on a temporary table of its own.
+*/
+class FreeTdsEncodingRefusedTest inherits QUnit::Test {
+    private {
+        *hash<auto> params;
+        string skip_reason = "no connection";
+        list<Datasource> open_ds;
+        # objects shared by two connections, dropped by the destructor
+        string shared_table = sprintf("##qore_enc_%d", getpid());
+        string bulk_table = sprintf("qore_enc_bulk_%d", getpid());
+        string db_name = sprintf("qore_enc_é_%d", getpid());
+    }
+
+    constructor() : Test("FreeTdsEncodingRefusedTest", "1.0", \ARGV) {
+        try {
+            *string connstr = ENV.QORE_DB_CONNSTR_FREETDS;
+            if (connstr) {
+                hash<auto> p = parse_datasource(connstr);
+                Datasource nds(p);
+                nds.open();
+                *string version = nds.selectRow("select @@version as v").v;
+                if (version !~ /SQL Server/) {
+                    skip_reason = sprintf("not an SQL Server: %y", version);
+                } else {
+                    params = p;
+                }
+                nds.close();
+            } else {
+                skip_reason = "no SQL Server connection configured (QORE_DB_CONNSTR_FREETDS)";
+            }
+        } catch (hash<ExceptionInfo> ex) {
+            skip_reason = sprintf("cannot connect: %s: %s", ex.err, ex.desc);
+        }
+
+        addTestCase("ascii8: SQL text with a character that has no place is refused", \asciiTextTest());
+        addTestCase("ascii8: a value with a character that has no place is refused", \asciiValueTest());
+        addTestCase("ascii8: a prepared statement whose text has a character without a place is refused",
+            \asciiStatementTest());
+        addTestCase("iso_1: text is sent in the connection encoding", \latin1Test());
+        addTestCase("default encoding: Unicode text reaches the server", \defaultEncodingTest());
+        addTestCase("a %s value is pasted in the encoding of the connection", \stringValueTest());
+        addTestCase("iso_1: column names are read in the encoding of the connection", \columnNameTest());
+        addTestCase("iso_1: text written by a UTF-8 connection is read right", \readDirectionTest());
+        addTestCase("iso_1: a character that the encoding lacks is read as a replacement character",
+            \missingCharacterReadTest());
+        addTestCase("iso_1: bulk load converts to the encoding of the connection", \bulkLoadTest());
+        addTestCase("SQL text with a zero byte is refused", \zeroByteTest());
+        addTestCase("an encoding that is not compatible with ASCII is refused", \asciiCompatibleTest());
+        addTestCase("iso_1: the database of a direct connection is named in the encoding of the connection",
+            \databaseNameTest());
+        addTestCase("iso_1: messages are converted, and the names of the datasource are masked in them",
+            \messageTest());
+        set_return_value(main());
+    }
+
+    destructor() {
+        foreach Datasource ds in (open_ds) {
+            try {
+                ds.rollback();
+                ds.close();
+            } catch () {
+            }
+        }
+        if (params) {
+            try {
+                Datasource ds(params);
+                ds.exec(sprintf("if object_id('%s') is not null drop table %s", bulk_table, bulk_table));
+                ds.commit();
+                ds.exec(sprintf("if db_id(N'%s') is not null drop database [%s]", db_name, db_name));
+                ds.commit();
+                ds.close();
+            } catch () {
+            }
+        }
+    }
+
+    #! Returns an open connection with the given encoding (none: the default) and an empty temporary table
+    private Datasource getDatasource(*string encoding) {
+        if (!params) {
+            testSkip(skip_reason);
+        }
+        hash<auto> p = params;
+        if (encoding) {
+            p.charset = encoding;
+        }
+        Datasource ds(p);
+        ds.open();
+        open_ds += ds;
+        ds.exec("create table #enc_t (id int not null, v nvarchar(20) null)");
+        ds.commit();
+        return ds;
+    }
+
+    #! Returns the number of rows of the temporary table of the connection
+    private int countRows(Datasource ds) {
+        return ds.selectRow("select count(*) as c from #enc_t").c;
+    }
+
+    #! The connection still runs statements after a refusal
+    private checkUsable(Datasource ds) {
+        assertEq(1, ds.selectRow("select 1 as v").v, "the connection is still usable");
+    }
+
+    asciiTextTest() {
+        Datasource ds = getDatasource("ascii8");
+        assertThrows("ENCODING-CONVERSION-ERROR", \ds.exec(), "insert into #enc_t (id) values (1) -- café");
+        checkUsable(ds);
+        assertEq(0, countRows(ds), "nothing was sent: no row was inserted");
+
+        assertThrows("ENCODING-CONVERSION-ERROR", \ds.select(), "select 'café' as v");
+        checkUsable(ds);
+
+        # text that the encoding can represent is sent
+        ds.exec("insert into #enc_t (id, v) values (2, 'cafe') -- plain");
+        assertEq(1, countRows(ds));
+        assertEq("cafe", ds.selectRow("select v from #enc_t where id = 2").v);
+        ds.commit();
+    }
+
+    asciiValueTest() {
+        Datasource ds = getDatasource("ascii8");
+        assertThrows("ENCODING-CONVERSION-ERROR", \ds.vexec(), ("insert into #enc_t (id, v) values (1, %v)",
+            "café"));
+        checkUsable(ds);
+        assertEq(0, countRows(ds), "nothing was sent: no row was inserted");
+
+        ds.vexec("insert into #enc_t (id, v) values (2, %v)", "cafe");
+        assertEq("cafe", ds.selectRow("select v from #enc_t where id = 2").v);
+        ds.commit();
+    }
+
+    asciiStatementTest() {
+        Datasource ds = getDatasource("ascii8");
+        # the text of a prepared statement is converted to the encoding of the connection when it is executed
+        code exec_stmt = sub (string sql, *list<auto> args) {
+            SQLStatement stmt(ds);
+            on_exit stmt.close();
+            stmt.prepare(sql);
+            if (args) {
+                stmt.bindArgs(args);
+            }
+            stmt.exec();
+        };
+        assertThrows("ENCODING-CONVERSION-ERROR", exec_stmt, ("insert into #enc_t (id) values (1) -- café"));
+        checkUsable(ds);
+        assertThrows("ENCODING-CONVERSION-ERROR", exec_stmt, ("insert into #enc_t (id, v) values (2, %v)",
+            ("café",)));
+        checkUsable(ds);
+        assertEq(0, countRows(ds), "nothing was sent: no row was inserted");
+
+        exec_stmt("insert into #enc_t (id, v) values (3, %v)", ("cafe",));
+        assertEq(1, countRows(ds));
+        ds.commit();
+    }
+
+    latin1Test() {
+        Datasource ds = getDatasource("iso_1");
+        # a character of ISO-8859-1 is stored as itself, not as the two characters of its UTF-8 bytes
+        ds.exec("insert into #enc_t (id, v) values (1, N'café')");
+        ds.vexec("insert into #enc_t (id, v) values (2, %v)", "naïve");
+        hash<auto> r = ds.selectRow("select v, len(v) as l, unicode(substring(v, 4, 1)) as u from #enc_t "
+            "where id = 1");
+        assertEq(4, r.l, "four characters stored");
+        assertEq(0xe9, r.u, "the fourth character is U+00E9");
+        assertEq("café", convert_encoding(r.v, "UTF-8"));
+        r = ds.selectRow("select v, len(v) as l from #enc_t where id = 2");
+        assertEq(5, r.l);
+        assertEq("naïve", convert_encoding(r.v, "UTF-8"));
+
+        # the euro sign has no place in ISO-8859-1
+        assertThrows("ENCODING-CONVERSION-ERROR", \ds.vexec(), ("insert into #enc_t (id, v) values (3, %v)",
+            "5 €"));
+        assertThrows("ENCODING-CONVERSION-ERROR", \ds.exec(), "insert into #enc_t (id) values (4) -- 5 €");
+        checkUsable(ds);
+        assertEq(2, countRows(ds), "nothing more was sent");
+        ds.commit();
+    }
+
+    defaultEncodingTest() {
+        Datasource ds = getDatasource();
+        ds.exec("insert into #enc_t (id, v) values (1, N'café €')");
+        ds.vexec("insert into #enc_t (id, v) values (2, %v)", "naïve €");
+        assertEq("café €", convert_encoding(ds.selectRow("select v from #enc_t where id = 1").v, "UTF-8"));
+        assertEq("naïve €", convert_encoding(ds.selectRow("select v from #enc_t where id = 2").v, "UTF-8"));
+        assertEq(0x20ac, ds.selectRow("select unicode(substring(v, 6, 1)) as u from #enc_t where id = 1").u);
+        ds.commit();
+    }
+
+    stringValueTest() {
+        # %s pastes text into the SQL text (outside of quotes and comments, where it is not a placeholder)
+        Datasource ds = getDatasource("ascii8");
+        assertThrows("ENCODING-CONVERSION-ERROR", \ds.exec(), ("insert into #enc_t (id) values (1) %s", "-- café"));
+        checkUsable(ds);
+        assertEq(0, countRows(ds), "nothing was sent: no row was inserted");
+        # after and before a %v value, which is inlined as a literal for SQL Server
+        assertThrows("ENCODING-CONVERSION-ERROR", \ds.exec(),
+            ("insert into #enc_t (id, v) values (2, %v) %s", "cafe", "-- café"));
+        assertThrows("ENCODING-CONVERSION-ERROR", \ds.exec(),
+            ("insert into #enc_t (id, v) values (3, %s + %v)", "N'café'", "x"));
+        checkUsable(ds);
+        assertEq(0, countRows(ds), "nothing was sent: no row was inserted");
+        ds.exec("insert into #enc_t (id, v) values (4, %s)", "N'cafe'");
+        assertEq("cafe", ds.selectRow("select v from #enc_t where id = 4").v);
+        ds.commit();
+
+        ds = getDatasource("iso_1");
+        ds.exec("insert into #enc_t (id, v) values (1, %s)", "N'café'");
+        ds.exec("insert into #enc_t (id, v) values (2, %v + %s)", "x", "N'é'");
+        ds.exec("insert into #enc_t (id, v) values (3, %s + %v)", "N'é'", "x");
+        hash<auto> r = ds.select("select id, len(v) as l, unicode(substring(v, 4, 1)) as u4, "
+            "unicode(substring(v, 2, 1)) as u2, unicode(substring(v, 1, 1)) as u1 from #enc_t order by id");
+        assertEq((4, 2, 2), r.l, "the characters are stored as themselves");
+        assertEq(0xe9, r.u4[0]);
+        assertEq(0xe9, r.u2[1], "%s after %v");
+        assertEq(0xe9, r.u1[2], "%s before %v");
+        ds.commit();
+    }
+
+    columnNameTest() {
+        Datasource ds = getDatasource("iso_1");
+        string sql = "select 1 as [é], 2 as [Größe], 3 as [PLAIN]";
+        assertEq({"é": 1, "größe": 2, "plain": 3}, ds.selectRow(sql), "selectRow()");
+        assertEq({"é": (1,), "größe": (2,), "plain": (3,)}, ds.select(sql), "select()");
+        assertEq(({"é": 1, "größe": 2, "plain": 3},), ds.selectRows(sql), "selectRows()");
+        SQLStatement stmt(ds);
+        on_exit stmt.close();
+        stmt.prepare(sql);
+        stmt.exec();
+        hash<auto> desc = stmt.describe();
+        assertEq(("é", "größe", "plain"), keys desc, "describe() keys");
+        assertEq(("é", "größe", "plain"), (map $1.name, desc.iterator()), "describe() names");
+        stmt.close();
+        ds.commit();
+    }
+
+    readDirectionTest() {
+        Datasource utf8 = getDatasource();
+        utf8.exec(sprintf("create table %s (id int not null, v nvarchar(20) null, a varchar(20) null)",
+            shared_table));
+        utf8.exec(sprintf("insert into %s (id, v, a) values (1, %%v, %%v)", shared_table), "café", "naïve");
+        utf8.commit();
+
+        Datasource latin1 = getDatasource("iso_1");
+        hash<auto> r = latin1.selectRow(sprintf("select v, a, len(v) as l from %s where id = 1", shared_table));
+        assertEq(4, r.l);
+        assertEq("ISO-8859-1", r.v.encoding());
+        assertEq("café", convert_encoding(r.v, "UTF-8"));
+        assertEq("naïve", convert_encoding(r.a, "UTF-8"));
+        # a comparison in the text finds the row
+        assertEq(1, latin1.selectRow(sprintf("select count(*) as c from %s where v = %%v and a = %%v",
+            shared_table), "café", "naïve").c);
+        latin1.commit();
+    }
+
+    missingCharacterReadTest() {
+        Datasource ds = getDatasource("iso_1");
+        # the client library converts the value read; it puts the replacement character of the system's iconv for a
+        # character that the encoding lacks ('?' with glibc, '*' with musl)
+        hash<auto> r = ds.selectRow("select N'x' + nchar(8364) + N'y' as v, len(N'x' + nchar(8364) + N'y') as l");
+        assertEq(3, r.l, "three characters on the server");
+        assertEq(3, r.v.length(), "three characters read");
+        assertEq("x", r.v.substr(0, 1));
+        assertEq("y", r.v.substr(2, 1));
+        string repl = r.v.substr(1, 1);
+        assertTrue(repl == "?" || repl == "*", sprintf("a replacement character: %y", repl));
+        checkUsable(ds);
+    }
+
+    bulkLoadTest() {
+        Datasource ds = getDatasource("iso_1");
+        ds.exec(sprintf("create table %s (id int not null, a varchar(20) null, v nvarchar(20) null)", bulk_table));
+        ds.commit();
+        assertTrue(ds.bulkLoadBegin(bulk_table, ("id", "a", "v"), NOTHING));
+        ds.bulkLoadRows({"id": (1, 2), "a": ("café", "naïve"), "v": ("é", "ï")});
+        ds.bulkLoadEnd(True);
+        hash<auto> r = ds.select(sprintf("select id, len(a) as la, unicode(substring(a, 4, 1)) as ua, "
+            "unicode(v) as uv from %s order by id", bulk_table));
+        assertEq((4, 5), r.la);
+        assertEq((0xe9, 0x76), r.ua);
+        assertEq((0xe9, 0xef), r.uv);
+        ds.commit();
+
+        # a value without a place in the encoding is refused
+        assertTrue(ds.bulkLoadBegin(bulk_table, ("id", "a", "v"), NOTHING));
+        assertThrows("ENCODING-CONVERSION-ERROR", \ds.bulkLoadRows(), {"id": (3,), "a": ("5 €",), "v": ("x",)});
+        try {
+            ds.bulkLoadEnd(False);
+        } catch () {
+        }
+        ds.rollback();
+        checkUsable(ds);
+        assertEq(2, ds.selectRow(sprintf("select count(*) as c from %s", bulk_table)).c, "nothing more was stored");
+        ds.commit();
+    }
+
+    zeroByteTest() {
+        Datasource ds = getDatasource();
+        string sql = "insert into #enc_t (id) values (1)" + binary_to_string(<00>) + " and more";
+        assertThrows("TDS-EXEC-EXCEPTION", "zero byte", \ds.exec(), sql);
+        assertThrows("TDS-EXEC-EXCEPTION", "zero byte", \ds.exec(),
+            ("insert into #enc_t (id) values (2) %s", "-- a" + binary_to_string(<00>) + "b"));
+        SQLStatement stmt(ds);
+        on_exit stmt.close();
+        stmt.prepare(sql);
+        assertThrows("TDS-EXEC-EXCEPTION", "zero byte", \stmt.exec());
+        checkUsable(ds);
+        assertEq(0, countRows(ds), "nothing was sent: no row was inserted");
+    }
+
+    asciiCompatibleTest() {
+        if (!params) {
+            testSkip(skip_reason);
+        }
+        foreach string enc in ("UTF-16", "UTF-16LE", "Shift_JIS") {
+            hash<auto> p = params + {"charset": enc};
+            Datasource ds(p);
+            assertThrows("TDS-UNKNOWN-CHARACTER-SET", "not compatible with ASCII", \ds.open());
+        }
+        # refused encodings (CP950 is a name of Big5); where iconv does not know the name (musl, macOS), the
+        # encoding is refused as one that cannot be converted
+        foreach string enc in ("GBK", "GB18030", "BIG5", "CP950", "JOHAB") {
+            hash<auto> p = params + {"charset": enc};
+            Datasource ds(p);
+            assertThrows("TDS-UNKNOWN-CHARACTER-SET",
+                "a character can hold a byte of an ASCII character|cannot be converted by iconv", \ds.open(), NOTHING,
+                enc);
+        }
+        # an encoding that iconv does not know is refused when the datasource is opened
+        {
+            hash<auto> p = params + {"charset": "X-QORE-NO-SUCH-ENCODING"};
+            Datasource ds(p);
+            assertThrows("TDS-UNKNOWN-CHARACTER-SET", "cannot be converted by iconv", \ds.open());
+        }
+        # multi-byte encodings whose characters hold no such byte can be used (where iconv knows them)
+        foreach string enc in ("EUC-JP", "EUC-KR", "CP949") {
+            try {
+                # a character in each of them
+                string s = convert_encoding(binary_to_string(<b0a1>, enc), "UTF-8");
+                assertEq(1, s.length(), enc);
+            } catch (hash<ExceptionInfo> ex) {
+                printf("%s: iconv does not know it here (%s), not tested\n", enc, ex.err);
+                continue;
+            }
+            hash<auto> p = params + {"charset": enc};
+            Datasource ds(p);
+            ds.open();
+            assertEq(1, ds.selectRow("select 1 as v").v, enc);
+            ds.close();
+        }
+    }
+
+    databaseNameTest() {
+        Datasource ds = getDatasource();
+        ds.exec(sprintf("create database [%s]", db_name));
+        ds.commit();
+
+        hash<auto> p = params + {"charset": "iso_1", "db": db_name};
+        Datasource latin1(p);
+        latin1.open();
+        open_ds += latin1;
+        assertEq(db_name, convert_encoding(latin1.selectRow("select db_name() as n").n, "UTF-8"));
+        latin1.close();
+
+        # a name without a place in the encoding is refused before the connection is used
+        p = params + {"charset": "ascii8", "db": db_name};
+        Datasource ascii(p);
+        assertThrows("ENCODING-CONVERSION-ERROR", \ascii.open());
+    }
+
+    messageTest() {
+        if (!params) {
+            testSkip(skip_reason);
+        }
+        # a database that does not exist, named with a character outside ASCII: the server's message names it
+        string missing = sprintf("qore_enc_missing_é_%d", getpid());
+        hash<auto> p = params + {"charset": "iso_1", "db": missing};
+        Datasource ds(p);
+        try {
+            ds.open();
+            fail("the database does not exist");
+        } catch (hash<ExceptionInfo> ex) {
+            # compared as bytes: the name in UTF-8 and in ISO-8859-1, and its ASCII part
+            string raw = force_encoding(ex.desc, "ISO-8859-1");
+            assertEq(-1, raw.find(force_encoding(missing, "ISO-8859-1")), "the name in UTF-8 is not in the message");
+            assertEq(-1, raw.find(convert_encoding(missing, "ISO-8859-1")), "nor the name in ISO-8859-1");
+            assertEq(-1, raw.find("qore_enc_missing"), "nor a part of the name");
+            assertRegex("\\*\\*\\*\\*", ex.desc, "it is masked");
+        }
+
+        # a message of the server with a character outside ASCII is read as that character
+        ds = getDatasource("iso_1");
+        try {
+            ds.exec("raiserror(%s, 16, 1)", "N'café message'");
+            fail("raiserror() raises an error");
+        } catch (hash<ExceptionInfo> ex) {
+            assertRegex("café message", ex.desc);
+        }
+        checkUsable(ds);
+    }
+}

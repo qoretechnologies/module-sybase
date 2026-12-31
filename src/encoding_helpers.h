@@ -40,6 +40,12 @@ class QoreEncoding;
 extern const QoreEncoding* name_to_QoreEncoding(const char* name);
 extern const char* QoreEncoding_to_SybaseName(const QoreEncoding *enc);
 
+//! Returns nullptr if the encoding can be used for a connection, else the reason why not
+/** An encoding in which a character can hold an ASCII byte with a meaning in SQL text (ex: GBK, GB18030, Big5,
+    JOHAB) is refused, as is one that iconv cannot convert.  The encoding is tested once (the result is kept)
+*/
+extern const char* encoding_reads_as_ascii(const QoreEncoding* enc);
+
 //------------------------------------------------------------------------------
 // Return lowercased encoding name in Sybase format (e.g. utf8, iso_1).
 // See http://infocenter.sybase.com/help/index.jsp?topic=/com.sybase.dc35823_1500/html/uconfig/X29127.htm
