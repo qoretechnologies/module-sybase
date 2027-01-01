@@ -1,3 +1,12 @@
+qore-freetds-module (1.8+ds-0qore1~ubuntu26.04) resolute; urgency=medium
+
+  * Add the sslmode, sslrootcert, max_response_size and no-process-defaults
+    options.
+  * Convert text in a statement to the encoding of the connection.
+  * Keep a commit in flight when it is interrupted.
+
+ -- David Nichols <david@qore.org>  Fri, 01 Jan 2027 09:30:00 +0000
+
 qore-freetds-module (1.4~git20260928.1+ds-0qore1~ubuntu26.04) resolute; urgency=medium
 
   * Package the native FreeTDS driver, documentation and example tests.
