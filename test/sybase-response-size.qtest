@@ -68,6 +68,13 @@ public class SybaseResponseSizeTest inherits QUnit::Test {
         printf("RESULT err=%s before=%d after=%d delta=%d\n", err, before, after, after - before);
     }
 
+    #! a string that %Qore keeps inside a value, if it is short enough and a debug build of %Qore is used
+    private static string shortString(string str) {
+        return str.size() <= 6 && exists_function("dbg_make_short_string")
+            ? call_function("dbg_make_short_string", str)
+            : str;
+    }
+
     testOptionValidation() {
         hash<auto> opts = dbi_get_driver_options("freetds");
         assertTrue(opts.hasKey("max_response_size"), "max_response_size registered");
@@ -84,6 +91,13 @@ public class SybaseResponseSizeTest inherits QUnit::Test {
         assertEq(8192, ds.getOption("max_response_size"));
         ds.setOption("max_response_size", "  +1024  ");
         assertEq(1024, ds.getOption("max_response_size"));
+        # strings that are made at run time, of each length around the longest string that is kept inside a value
+        for (int value = 1; value < 1000000000; value *= 10) {
+            ds.setOption("max_response_size", shortString(sprintf("%d", value)));
+            assertEq(value, ds.getOption("max_response_size"));
+            assertThrows("TDS-OPTION-ERROR", \ds.setOption(),
+                ("max_response_size", shortString(sprintf("%dx", value))));
+        }
         ds.setOption("max_response_size", 0);
         assertEq(0, ds.getOption("max_response_size"));
 

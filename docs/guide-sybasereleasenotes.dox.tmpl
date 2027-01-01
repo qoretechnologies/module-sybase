@@ -19,6 +19,7 @@
     - SQL text with a zero byte raises an exception before anything is sent; an encoding that is not compatible with
       ASCII (UTF-16), in which a character can hold an ASCII byte with a meaning in SQL text (GBK, GB18030, Big5,
       JOHAB), or that iconv cannot convert, is refused when the datasource is opened (see @ref sybaseencoding)
+    - the \c "max_response_size" option takes a number in a string of any length (ex: \c "100")
 
     @section sybase_1_7 sybase Driver Version 1.7
     - a sandbox or thread interrupt arriving during a commit no longer cancels the in-flight commit with
