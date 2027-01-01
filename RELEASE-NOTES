@@ -1,3 +1,9 @@
+Version 1.8 converts text in a statement to the encoding of the connection and
+adds the sslmode and sslrootcert options.
+
+Version 1.7 keeps a commit in flight when it is interrupted and adds the
+no-process-defaults option.
+
 Version 1.6 raises SQLSTATEMENT-DESCRIBE-ERROR if a statement is described before
 it is executed.
 

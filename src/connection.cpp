@@ -84,7 +84,7 @@ static int parse_max_response_size(QoreValue value, int64& out, ExceptionSink* x
         return 0;
     }
     if (t == NT_STRING) {
-        const QoreStringNode* s = value.get<const QoreStringNode>();
+        QoreStringValueHelper s(value);
         const char* p = s->c_str();
         const char* end = p + s->size();
         while (p < end && isspace(static_cast<unsigned char>(*p))) {

@@ -9,7 +9,7 @@ include(CheckCXXCompilerFlag)
 include(CheckCXXSourceCompiles)
 include(CheckCXXSymbolExists)
 
-find_package(Qore 0.9 REQUIRED)
+find_package(Qore 3.0 REQUIRED)
 
 # Check for C++17
 CHECK_CXX_COMPILER_FLAG("-std=c++17" COMPILER_SUPPORTS_CXX17)

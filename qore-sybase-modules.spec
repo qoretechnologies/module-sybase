@@ -10,7 +10,7 @@
 %bcond_without tests
 %bcond_without docs
 Name: qore-freetds-module
-Version: 1.6
+Version: 1.8
 Release: 1%{?dist}
 Summary: FreeTDS database driver for Qore
 License: MIT OR LGPL-2.1-or-later
@@ -89,6 +89,11 @@ hardlink -t -O %{buildroot}%{_docdir}/%{name}-doc
 %doc %{_docdir}/%{name}-doc/
 %endif
 %changelog
+* Fri Jan 01 2027 David Nichols <david@qore.org> - 1.8-1
+- Add the sslmode, sslrootcert, max_response_size and no-process-defaults options.
+- Convert text in a statement to the encoding of the connection.
+- Keep a commit in flight when it is interrupted.
+
 * Fri Oct 02 2026 David Nichols <david@qore.org> - 1.4-2
 - Build the FreeTDS driver with the packaged Qore SDK and distribution client.
 - Run isolated offline driver checks and package strict reference documentation.

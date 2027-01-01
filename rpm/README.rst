@@ -13,7 +13,7 @@ to both Microsoft SQL Server and Sybase databases.
 Prepare sources with the qore-packaging tools::
 
     python3 tools/packaging.py prepare --repo ../module-sybase --ref COMMIT \
-      --name qore-freetds-module --version 1.4 \
+      --name qore-freetds-module --version 1.8 \
       --spec qore-sybase-modules.spec --exclude m4/acx_pthread.m4 \
       --output work/freetds-source
     python3 tools/build-local.py --source work/freetds-source \

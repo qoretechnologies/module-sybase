@@ -25,7 +25,7 @@ The +ds orig tarball excludes only m4/acx_pthread.m4: this unused legacy
 Autoconf macro contains no license grant. Keep the licensed C++ macros and
 all source notices. CMake does not use Autoconf. From a clean checkout:
 
-    version=1.4~git20260928.1+ds
+    version=1.8+ds
     mkdir -p ../freetds-package-work
     git archive --format=tar --prefix="qore-freetds-module-$version/" \
         HEAD -- . ':!debian' ':!m4/acx_pthread.m4' | xz > \

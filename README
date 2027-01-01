@@ -1,7 +1,7 @@
 sybase and freetds modules for Qore
-version 1.3 by David Nichols
+version 1.8 by David Nichols
 
-Requires qore 0.9+ and either or both of:
+Requires Qore 3.0+ and either or both of:
 1) Sybase headers and libraries to build the "sybase" module
 2) freetds headers and libraries to build the "freetds" module (formerly called "mssql")
 
